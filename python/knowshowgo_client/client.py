@@ -4,8 +4,11 @@ KnowShowGo Python REST API Client
 Provides a Python client for the KnowShowGo REST API.
 """
 
+import copy
 import os
 import re
+import time
+from email.utils import parsedate_to_datetime
 import requests
 from typing import Dict, Any, List, Optional, Union
 import json
@@ -334,6 +337,33 @@ class EntityProxy:
         }
 
 
+_UNSET = object()
+
+
+def _camel(key: str) -> str:
+    """snake_case option name → the server's camelCase body key."""
+    head, *rest = key.split("_")
+    return head + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def _without_nulls(body: Dict[str, Any]) -> Dict[str, Any]:
+    """``body`` without the keys whose value is ``None``: send only what was given."""
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def _proof_view_fields(exclude_claims: Optional[List[str]], describe: bool) -> Dict[str, Any]:
+    """KA4b: the proof-view fields of close_relation / evaluate_joins, absent unless asked for;
+    ``describe`` only when it is the literal True."""
+    out: Dict[str, Any] = {}
+    if exclude_claims is not None:
+        if isinstance(exclude_claims, (str, bytes)) or not isinstance(exclude_claims, (list, tuple)):
+            raise ValueError("exclude_claims must be a list of claim uuids")
+        out["excludeClaims"] = [str(c) for c in exclude_claims]
+    if describe is True:
+        out["describe"] = True
+    return out
+
+
 def matches_route(template: str, actual: str) -> bool:
     """Segment-wise match of `/api/objects/:uuid` templates to concrete paths."""
     expected = str(template or "").split("/")
@@ -350,6 +380,123 @@ LOGIC_IR_LINEAGE_PREFIX = "category:logic-ir:"
 """Lineage-key prefix every seeded Logic IR primitive category carries."""
 
 
+# ===== Object -> prototype matching (AC1); parity with js/client.js =====
+_OBJECT_NAME_KEYS = ("label", "name", "title")
+_OBJECT_META_KEYS = {"uuid", "id", "type", "types", "prototype", "prototypeIds", "instanceOf",
+                     "properties", "props", "description", "summary", *_OBJECT_NAME_KEYS}
+PROPERTY_OVERLAP_WEIGHT = 0.3
+_TAXONOMY_CACHE_S = 600
+_MATCH_EVIDENCE_WINDOW = 25
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def _normalize_key(k: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(k if k is not None else "").lower())
+
+
+def _human_key(k: Any) -> str:
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(k))
+    return re.sub(r"[_-]+", " ", s).lower()
+
+
+def _value_text(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, (list, tuple)):
+        return ", ".join(t for t in (_value_text(x) for x in v) if t)
+    if isinstance(v, dict):
+        for key in ("label", "name", "value", "title"):
+            if v.get(key) is not None:
+                return _value_text(v[key])
+        return ""
+    s = str(v)
+    return "" if _UUID_RE.match(s) else s
+
+
+def object_properties(obj: Any) -> Dict[str, Any]:
+    """The descriptive properties of an object: ``properties``/``props``, else its own non-meta keys."""
+    if not isinstance(obj, dict):
+        return {}
+    nested = obj.get("properties", obj.get("props"))
+    if isinstance(nested, dict):
+        return nested
+    return {k: v for k, v in obj.items() if k not in _OBJECT_META_KEYS}
+
+
+def object_to_match_text(obj: Any) -> str:
+    """Text an object is embedded as: "<label>. <description>. key: value; key: value"."""
+    if obj is None:
+        return ""
+    if not isinstance(obj, dict):
+        return str(obj)
+    parts = []
+    name = next((obj[k] for k in _OBJECT_NAME_KEYS if obj.get(k) not in (None, "")), None)
+    if name:
+        parts.append(f"{_value_text(name)}.")
+    description = obj.get("description") or obj.get("summary")
+    if description:
+        parts.append(f"{_value_text(description)}.")
+    pairs = [f"{_human_key(k)}: {t}" for k, v in object_properties(obj).items() for t in [_value_text(v)] if t]
+    if pairs:
+        parts.append("; ".join(pairs))
+    return " ".join(parts).strip()
+
+
+def _property_schema_by_prototype(tree: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    nodes = {n["uuid"]: n for n in (tree or {}).get("nodes", []) if n.get("uuid")}
+    memo: Dict[str, Dict[str, Any]] = {}
+
+    def collect(uuid: str, seen: set) -> Dict[str, Any]:
+        if uuid in memo:
+            return memo[uuid]
+        if uuid in seen:
+            return {"props": {}, "lineage": []}
+        seen.add(uuid)
+        node = nodes.get(uuid) or {}
+        props: Dict[str, str] = {}
+        lineage = [node["name"]] if node.get("name") else []
+        for parent in node.get("parents") or []:
+            up = collect(parent, seen)
+            props.update(up["props"])
+            lineage.extend(n for n in up["lineage"] if n not in lineage)
+        for p in node.get("properties") or []:
+            if not p or not p.get("name"):
+                continue
+            props[_normalize_key(p["name"])] = p["name"]
+            if p.get("schemaName"):
+                props[_normalize_key(p["schemaName"])] = p["name"]
+        memo[uuid] = {"props": props, "lineage": lineage}
+        return memo[uuid]
+
+    return {uuid: collect(uuid, set()) for uuid in nodes}
+
+
+def _property_evidence(object_props: Dict[str, Any], entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    keys = list((object_props or {}).keys())
+    if not entry:
+        return {"schema": False, "matched": [], "missing": [], "extra": keys, "known": [], "isA": [], "overlap": None}
+    known = entry["props"]
+    matched: List[str] = []
+    extra: List[str] = []
+    for k in keys:
+        hit = known.get(_normalize_key(k))
+        if hit:
+            if hit not in matched:
+                matched.append(hit)
+        else:
+            extra.append(k)
+    names = list(dict.fromkeys(known.values()))
+    return {
+        "schema": True,
+        "matched": matched,
+        "extra": extra,
+        "missing": [n for n in names if n not in matched],
+        "known": names,
+        "isA": entry["lineage"],
+        "overlap": round(len(matched) / len(keys), 4) if keys else None,
+    }
+
+
 def _logic_ir_name_from_lineage(lineage: str) -> Optional[str]:
     """``category:logic-ir:proposition`` -> ``Proposition``, for unnamed rows."""
     slug = lineage[len(LOGIC_IR_LINEAGE_PREFIX):]
@@ -364,6 +511,93 @@ def _security_class_field(security_class: Optional[str], scope: Optional[str]) -
     here: the server validates it (``public`` | ``private``, anything else 400)."""
     value = security_class if security_class is not None else scope
     return {} if value is None else {"securityClass": value}
+
+
+class KnowShowGoRateLimited(requests.HTTPError):
+    """KSG-RATE1: the server refused the call with 429.
+
+    ``retry_after`` is the wait in seconds from ``Retry-After`` (None when the
+    server sent none), ``rate_limit`` the RateLimit-* values, ``body`` the JSON
+    body. A subclass of ``requests.HTTPError`` so existing handlers still catch it.
+    """
+
+    def __init__(self, message, response=None, retry_after=None, rate_limit=None, body=None):
+        super().__init__(message, response=response)
+        self.status_code = 429
+        self.retry_after = retry_after
+        self.rate_limit = rate_limit
+        self.body = body
+
+
+def _retry_after_seconds(value, now=None) -> Optional[float]:
+    """Retry-After as seconds (delta seconds or an HTTP date); None when absent or unreadable."""
+    if value is None or str(value).strip() == "":
+        return None
+    v = str(value).strip()
+    try:
+        return max(0.0, float(v))
+    except ValueError:
+        pass
+    try:
+        at = parsedate_to_datetime(v).timestamp()
+    except (TypeError, ValueError, IndexError):
+        return None
+    return max(0.0, at - (time.time() if now is None else now))
+
+
+def _rate_limit_headers(headers) -> Optional[Dict[str, Any]]:
+    """The IETF RateLimit-* fields of a response, or None when it sent none."""
+    if headers is None:
+        return None
+
+    def get(name):
+        v = headers.get(name)
+        return None if v is None or v == "" else str(v)
+
+    def num(v):
+        try:
+            return int(v) if v is not None else None
+        except ValueError:
+            return None
+
+    limit, remaining, reset, policy = (get("RateLimit-Limit"), get("RateLimit-Remaining"), get("RateLimit-Reset"), get("RateLimit-Policy"))
+    if limit is None and remaining is None and reset is None and policy is None:
+        return None
+    return {"limit": num(limit), "remaining": num(remaining), "reset_seconds": num(reset), "policy": policy}
+
+
+# ===== LIFECYCLE1: trust on procedure recall =====
+#
+# KSG's one procedure lifecycle is candidate -> validated -> promoted, and
+# retired from any of them, computed from run marks (osl-oc-agent
+# procedure-ir.md Part 2). Only validated and promoted procedures may be
+# recalled as trusted; a ``verified`` status is not enough (IR-S3).
+
+TRUSTED_PROCEDURE_STATES = ("validated", "promoted")
+
+
+def _include_tokens(include: Any) -> List[str]:
+    raw = include if isinstance(include, (list, tuple)) else str(include or "").split(",")
+    return [str(v).strip().lower() for v in raw if str(v).strip()]
+
+
+def _label_trusted(hit: Any) -> Any:
+    if not isinstance(hit, dict):
+        return hit
+    in_state = hit.get("state") in TRUSTED_PROCEDURE_STATES
+    trusted = hit["trusted"] if isinstance(hit.get("trusted"), bool) else in_state
+    return {**hit, "trusted": bool(trusted and in_state)}
+
+
+def _trust_filter(results: Any, include: Any) -> tuple:
+    """Every hit labelled; with ``include`` exactly ``trusted``, untrusted hits
+    are dropped too (a server older than LIFECYCLE1 reads ``trusted`` as
+    ``verified``). Returns ``(results, dropped)``."""
+    labelled = [_label_trusted(h) for h in (results if isinstance(results, list) else [])]
+    if _include_tokens(include) != ["trusted"]:
+        return labelled, 0
+    kept = [h for h in labelled if isinstance(h, dict) and h.get("trusted") is True]
+    return kept, len(labelled) - len(kept)
 
 
 class KnowShowGoClient:
@@ -383,9 +617,18 @@ class KnowShowGoClient:
         token_provider=None,
         admin_secret: Optional[str] = None,
         auto_connect: bool = False,
+        rate_limit_retries: int = 1,
+        max_retry_after: float = 5.0,
     ):
         self.base_url = resolve_base_url(base_url).rstrip('/')
         self.session = requests.Session()
+        # KSG-RATE1: a short Retry-After is slept and the call sent again, at most
+        # ``rate_limit_retries`` times (a refused request was never processed, so a
+        # retried write is not a duplicate); a longer one raises KnowShowGoRateLimited.
+        self.rate_limit_retries = max(0, int(rate_limit_retries))
+        self.max_retry_after = max(0.0, float(max_retry_after))
+        self.sleep = time.sleep
+        self.last_rate_limit: Optional[Dict[str, Any]] = None
         # New features live under the /api2.0 namespace by default; set this to
         # "/api" to fall back to the retained backward-compatible alias.
         self.prototype_api_prefix = prototype_api_prefix
@@ -490,7 +733,25 @@ class KnowShowGoClient:
                 body["agentSessionId"] = agent_session_id
             kwargs["json"] = body
 
-        response = self.session.request(method, url, **kwargs)
+        attempt = 0
+        while True:
+            response = self.session.request(method, url, **kwargs)
+            limits = _rate_limit_headers(getattr(response, "headers", None))
+            if limits:
+                self.last_rate_limit = limits
+            if getattr(response, "status_code", None) != 429:
+                break
+            wait = _retry_after_seconds(response.headers.get("Retry-After"))
+            if wait is not None and attempt < self.rate_limit_retries and wait <= self.max_retry_after:
+                attempt += 1
+                self.sleep(wait)
+                continue
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            message = body.get("error") if isinstance(body, dict) and body.get("error") else f"429 rate limited: {method} {endpoint}"
+            raise KnowShowGoRateLimited(message, response=response, retry_after=wait, rate_limit=limits, body=body)
         response.raise_for_status()
         return response.json()
 
@@ -737,7 +998,7 @@ class KnowShowGoClient:
         creating a new prototype when nothing is similar enough.
 
         ``embedding`` with ``embedding_space_id`` sends a vector the caller embedded
-        with its own model (server >= 0.2.43). The server stores it as the exemplar
+        with its own model (needs a server with prototype embedding spaces). The server stores it as the exemplar
         unchanged and generalizes only within that space, never against text
         prototypes; a vector of the wrong length for the space is refused. Both are
         sent only when given, so the body of a text call is unchanged.
@@ -763,6 +1024,8 @@ class KnowShowGoClient:
         embedding: List[float] = None,
         top_k: int = 5,
         threshold: float = 0.0,
+        object: Optional[Dict[str, Any]] = None,
+        evidence: Optional[bool] = None,
         embedding_space_id: str = None,
     ) -> List[Dict[str, Any]]:
         """Rank existing prototypes by how typical the item is of each.
@@ -773,20 +1036,240 @@ class KnowShowGoClient:
         drifts toward the shape of the data, so "Card number" would rank closer
         to ``cvv`` than to ``number``.
 
-        ``embedding_space_id`` (server >= 0.2.43) scopes the match to prototypes
+        Pass ``object`` (a label plus properties) to classify a structured thing:
+        each match then carries ``typicality`` (cosine to the centroid),
+        ``evidence`` (which of the object's properties the prototype declares,
+        own or inherited, and its ``isA`` lineage) and ``rankScore``, the order
+        returned: score blended with property overlap by PROPERTY_OVERLAP_WEIGHT.
+
+        ``embedding_space_id`` (a server with prototype embedding spaces) scopes the match to prototypes
         learned from vectors of the caller's own model; it needs ``embedding``.
         Without it the match runs in the server's text space as before.
         """
+        query_text = text if text is not None else (object_to_match_text(object) if object is not None else None)
+        with_evidence = evidence if evidence is not None else object is not None
+        window = max(top_k * 4, _MATCH_EVIDENCE_WINDOW) if with_evidence else top_k
         data = {
-            "text": text,
+            "text": query_text,
             "embedding": embedding,
-            "topK": top_k,
+            "topK": window,
             "threshold": threshold,
         }
         if embedding_space_id is not None:
             data["embeddingSpaceId"] = embedding_space_id
         result = self._request("POST", f"{self.prototype_api_prefix}/prototypes/match", json=data)
-        return result["matches"]
+        matches = result["matches"]
+        if not with_evidence or not isinstance(matches, list):
+            return matches
+        object_props = object_properties(object)
+        has_props = bool(object_props)
+        schema = self._taxonomy_schema()
+        ranked = []
+        for m in matches:
+            # Per-property value prototypes answer which FIELD a value fills, not what a thing IS.
+            if m.get("propertyName") or str(m.get("name") or "").startswith("PropertyValue:"):
+                continue
+            ev = _property_evidence(object_props, (schema or {}).get(m.get("uuid")))
+            score = float(m.get("score") or 0)
+            rank = score if not has_props else round((1 - PROPERTY_OVERLAP_WEIGHT) * score + PROPERTY_OVERLAP_WEIGHT * (ev["overlap"] or 0), 4)
+            typicality = m.get("centroidScore") if m.get("centroidScore") is not None else m.get("score")
+            ranked.append({**m, "typicality": typicality, "evidence": ev, "rankScore": rank})
+        ranked.sort(key=lambda r: r["rankScore"], reverse=True)
+        return ranked[:top_k]
+
+    def _taxonomy_schema(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        import time
+        now = time.time()
+        cache = getattr(self, "_taxonomy_cache", None)
+        if cache and now - cache["at"] < _TAXONOMY_CACHE_S:
+            return cache["schema"]
+        try:
+            self._taxonomy_cache = {"at": now, "schema": _property_schema_by_prototype(self.get_taxonomy())}
+        except Exception:  # noqa: BLE001 - a missing route degrades to scores only
+            self._taxonomy_cache = {"at": now - _TAXONOMY_CACHE_S + 30, "schema": None}
+        return self._taxonomy_cache["schema"]
+
+    def get_taxonomy(self, root: Optional[str] = None) -> Dict[str, Any]:
+        """TX1: the prototype tree under ``root`` (default Thing)."""
+        kwargs = {"params": {"root": root}} if root else {}
+        return self._request("GET", f"{self.prototype_api_prefix}/taxonomy", **kwargs)
+
+    def get_taxonomy_prototype(self, uuid: str) -> Dict[str, Any]:
+        """TX1: one prototype with centroid, properties, exemplars and instances."""
+        return self._request("GET", f"{self.prototype_api_prefix}/taxonomy/prototypes/{uuid}")
+
+    def get_taxonomy_node(self, uuid: str, history: bool = False) -> Dict[str, Any]:
+        """TX1: one node with its prototypes, typicality and propositions."""
+        kwargs = {"params": {"history": 1}} if history else {}
+        return self._request("GET", f"{self.prototype_api_prefix}/taxonomy/nodes/{uuid}", **kwargs)
+
+    def lookup_concept(self, term: str, context: Optional[str] = None, entity_type: Optional[str] = None, force: Optional[bool] = None) -> Dict[str, Any]:
+        """CE3: look a public term up (Wikidata, Wikipedia, Wiktionary) and ground it."""
+        body = _without_nulls({"term": term, "context": context, "entityType": entity_type, "force": force})
+        return self._request("POST", f"{self.prototype_api_prefix}/concepts/lookup", json=body)
+
+    def get_inferred_proposition_stats(self) -> Dict[str, Any]:
+        """CE3d counters: model propositions proposed, reused, refused, confirmed, contradicted."""
+        return self._request("GET", f"{self.prototype_api_prefix}/propositions/inferred/stats")
+
+    # ===== CS1: the rest of the agent-facing routes (server capability manifest) =====
+
+    def reconcile_inferred_propositions(self, label: str) -> Dict[str, Any]:
+        """CE3d: check the model's proposals about a name against higher-tier claims."""
+        return self._request("POST", f"{self.prototype_api_prefix}/propositions/reconcile", json={"label": label})
+
+    def list_value_types(self) -> Dict[str, Any]:
+        """TB2/KV1: the closed list of property value types and external-id schemes."""
+        return self._request("GET", f"{self.prototype_api_prefix}/value-types")
+
+    def search_predicates(self, query: str = "", limit: Optional[int] = None) -> Dict[str, Any]:
+        """TB2: declared properties whose name matches ``query``."""
+        return self._request("GET", f"{self.prototype_api_prefix}/predicates", params=_without_nulls({"q": query, "limit": limit}))
+
+    def declare_predicate(
+        self,
+        name: str,
+        value_type: str,
+        cardinality: Optional[str] = None,
+        range: Optional[List[str]] = None,
+        options: Optional[List[Any]] = None,
+        description: Optional[str] = None,
+        attach_to: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """TB2: declare a property; an existing name is returned, not duplicated."""
+        body = _without_nulls({
+            "name": name, "valueType": value_type, "cardinality": cardinality, "range": range,
+            "options": options, "description": description, "attachTo": attach_to,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/predicates/declare", json=body)
+
+    def get_prototype_fields(self, uuid: str) -> Dict[str, Any]:
+        """TB2: a prototype's own and inherited properties (its create form)."""
+        return self._request("GET", f"{self.prototype_api_prefix}/prototypes/{uuid}/fields")
+
+    def search_articles(self, query: str = "", range: Optional[List[str]] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+        """TB2: topics (articles) whose title matches ``query``."""
+        params = _without_nulls({"q": query, "range": ",".join(range) if range else None, "limit": limit})
+        return self._request("GET", f"{self.prototype_api_prefix}/articles", params=params)
+
+    def get_article(self, uuid: str) -> Dict[str, Any]:
+        """TB2: one topic as an article, every version of every value with its provenance."""
+        return self._request("GET", f"{self.prototype_api_prefix}/articles/{uuid}")
+
+    def create_article(
+        self,
+        prototype_uuid: str,
+        title: str,
+        description: Optional[str] = None,
+        fields: Optional[List[Dict[str, Any]]] = None,
+        private: Optional[bool] = None,
+        allow_duplicate: Optional[bool] = None,
+        source_url: Optional[str] = None,
+        source_title: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """TB2: create a topic of a prototype with typed fields (signed-in owner only)."""
+        body = _without_nulls({
+            "prototypeUuid": prototype_uuid, "title": title, "description": description, "fields": fields,
+            "private": private, "allowDuplicate": allow_duplicate, "sourceUrl": source_url,
+            "sourceTitle": source_title, "note": note,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/articles", json=body)
+
+    def amend_article(
+        self,
+        uuid: str,
+        predicate: str,
+        value_type: Optional[str] = None,
+        value: Any = None,
+        object_uuid: Optional[str] = None,
+        unit: Optional[str] = None,
+        lang: Optional[str] = None,
+        precision: Optional[str] = None,
+        scheme: Optional[str] = None,
+        replaces_claim: Optional[str] = None,
+        source_url: Optional[str] = None,
+        source_title: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """TB2: amend a topic with one typed claim; ``replaces_claim`` versions an old value."""
+        body = _without_nulls({
+            "predicate": predicate, "valueType": value_type, "value": value, "objectUuid": object_uuid,
+            "unit": unit, "lang": lang, "precision": precision, "scheme": scheme, "replacesClaim": replaces_claim,
+            "sourceUrl": source_url, "sourceTitle": source_title, "note": note,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/articles/{uuid}/claims", json=body)
+
+    def get_taxonomy_duplicates(self) -> Dict[str, Any]:
+        """DH1: public prototype names with more than one active prototype."""
+        return self._request("GET", f"{self.prototype_api_prefix}/taxonomy/duplicates")
+
+    def resolve_concept(self, label: str, **options: Any) -> Dict[str, Any]:
+        """Resolve a label to its preferred concept without creating anything."""
+        body = _without_nulls({"label": label, **{_camel(k): v for k, v in options.items()}})
+        return self._request("POST", f"{self.prototype_api_prefix}/concepts/resolve", json=body)
+
+    def find_or_create_concept(self, label: str, **options: Any) -> Dict[str, Any]:
+        """The existing concept for this label, or a new one."""
+        body = _without_nulls({"label": label, **{_camel(k): v for k, v in options.items()}})
+        return self._request("POST", f"{self.prototype_api_prefix}/concepts/find-or-create", json=body)
+
+    def merge_concepts(self, survivor: str, members: List[str], score: Optional[float] = None, reason: Optional[str] = None) -> Dict[str, Any]:
+        """Merge duplicate concepts into a survivor (reversible with ``unmerge_concept``)."""
+        body = _without_nulls({"survivor": survivor, "members": members, "score": score, "reason": reason})
+        return self._request("POST", f"{self.prototype_api_prefix}/concepts/merge", json=body)
+
+    def unmerge_concept(self, uuid: str, reason: Optional[str] = None) -> Dict[str, Any]:
+        """Take one member back out of a merge."""
+        return self._request("POST", f"{self.prototype_api_prefix}/concepts/{uuid}/unmerge", json=_without_nulls({"reason": reason}))
+
+    def get_concept_variants(self, uuid: str) -> Dict[str, Any]:
+        """The concepts merged into this one."""
+        return self._request("GET", f"{self.prototype_api_prefix}/concepts/{uuid}/variants")
+
+    def get_derivation(self, uuid: str) -> Dict[str, Any]:
+        """One recorded Logic IR derivation, explained."""
+        return self._request("GET", f"{self.prototype_api_prefix}/logic-ir/derivations/{uuid}")
+
+    def get_derivation_tree(self, uuid: str, max_depth: Optional[int] = None) -> Dict[str, Any]:
+        """The proof tree under a derivation."""
+        kwargs = {"params": {"maxDepth": max_depth}} if max_depth else {}
+        return self._request("GET", f"{self.prototype_api_prefix}/logic-ir/derivations/{uuid}/tree", **kwargs)
+
+    def assimilate_exemplar(self, subject: str, category: str, evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Add a confirmed member to a category's exemplars. R6b (server 0.2.62+): ``evidence``
+        ({"kind", "ref"}) names what confirmed it; candidate or inferred membership is refused
+        (409 M006), a private exemplar never moves a shared centroid (409 M007)."""
+        body: Dict[str, Any] = {"subject": subject, "category": category}
+        if evidence:
+            body["evidence"] = evidence
+        return self._request("POST", f"{self.prototype_api_prefix}/prototypes/assimilate", json=body)
+
+    def hydrate_entity(self, entity_id: str, top_k: Optional[int] = None, threshold: Optional[float] = None) -> Dict[str, Any]:
+        """The raw one-trip hydration payload for an entity."""
+        params = _without_nulls({"topK": top_k, "threshold": threshold})
+        return self._request("GET", f"{self.prototype_api_prefix}/entities/{entity_id}/hydrate", params=params)
+
+    def for_owner(
+        self,
+        auth_token: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+        agent_session_id: Optional[str] = None,
+    ) -> "KnowShowGoClient":
+        """KT1: a copy of this client that acts as one owner (its token on every call).
+
+        Without ``auth_token`` the copy keeps this client's token. This client is
+        not changed; the HTTP session is shared.
+        """
+        view = copy.copy(self)
+        if auth_token is not None:
+            view.auth_token = auth_token
+            view.token_provider = None
+        if owner_user_id is not None:
+            view.default_owner_user_id = owner_user_id
+        if agent_session_id is not None:
+            view.default_agent_session_id = agent_session_id
+        return view
 
     def resolve_slots(
         self,
@@ -1018,6 +1501,652 @@ class KnowShowGoClient:
         )
         return list(result.get("derivations") or [])
 
+    # ===== Logic IR rules (KG3 / KG5 / KG21) =====
+    # Rules are graph objects: each change is a new version of the same lineage,
+    # and every derivation names the rule version it used. Refusals raise
+    # requests.HTTPError; the body carries ``code`` (R001 bad input, R002
+    # disabled -> 409, R003 not found -> 404).
+
+    def create_rule(
+        self,
+        name: str,
+        ir: Dict[str, Any],
+        description: Optional[str] = None,
+        enabled: Optional[bool] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Add a rule (a guarded universal in Logic IR).
+
+        The same name with the same body is one object; a changed body is the
+        next version. Returns ``{ ok, ruleUuid, version, reused, revision,
+        enabled, name, domain, variable }``.
+        """
+        if not name or not str(name).strip():
+            raise ValueError("name is required")
+        if not isinstance(ir, dict):
+            raise ValueError("ir is required")
+        body = _without_nulls({"name": name, "ir": ir, "description": description, "enabled": enabled, "provenance": provenance})
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/rules", json=body)
+
+    def list_rules(self) -> Dict[str, Any]:
+        """The current version of every rule the caller may read: ``{ ok, rulesRevision, rules }``."""
+        return self._request("GET", f"{self.prototype_api_prefix}/logic-ir/rules")
+
+    def get_rule(self, rule_uuid: str) -> Dict[str, Any]:
+        """One rule version with every version of its lineage: ``{ ok, rule, versions }``."""
+        if not rule_uuid:
+            raise ValueError("rule_uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/logic-ir/rules/{rule_uuid}")
+
+    def set_rule_enabled(self, rule_uuid: str, enabled: bool) -> Dict[str, Any]:
+        """Enable or disable a rule; a new version unless nothing changes (``unchanged: True``)."""
+        if not rule_uuid:
+            raise ValueError("rule_uuid is required")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        return self._request(
+            "POST",
+            f"{self.prototype_api_prefix}/logic-ir/rules/{rule_uuid}/enabled",
+            json={"enabled": enabled},
+        )
+
+    def check_rules(
+        self,
+        rule_uuids: List[str],
+        members: List[Any],
+        record: bool = False,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Check rules against named members in one round trip.
+
+        A member is a subject string or ``{ subject, facts: [{ predicate,
+        object, negated? }] }``; given facts are written first as the caller's
+        claims. ``record=True`` keeps each decided verdict as a Derivation.
+        Returns ``{ ok, rules, disabled, members, factsWritten }``.
+        """
+        if not rule_uuids:
+            raise ValueError("rule_uuids is required")
+        if not members:
+            raise ValueError("members is required")
+        body = _without_nulls({
+            "ruleUuids": list(rule_uuids),
+            "members": list(members),
+            "record": True if record is True else None,
+            "provenance": provenance,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/rules/check", json=body)
+
+    def apply_rule(self, rule_uuid: str, domain_limit: Optional[int] = None) -> Dict[str, Any]:
+        """Fire one rule over its domain: ``{ ok, rule, domain, fired, skipped, conflicts, complete }``."""
+        if not rule_uuid:
+            raise ValueError("rule_uuid is required")
+        return self._request(
+            "POST",
+            f"{self.prototype_api_prefix}/logic-ir/rules/{rule_uuid}/apply",
+            json=_without_nulls({"domainLimit": domain_limit}),
+        )
+
+    def saturate_rules(
+        self,
+        rule_uuids: Optional[List[str]] = None,
+        max_rounds: Optional[int] = None,
+        max_facts: Optional[int] = None,
+        domain_limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Run the enabled rules (or the named ones) to a fixpoint, within the given bounds."""
+        body = _without_nulls({
+            "ruleUuids": list(rule_uuids) if rule_uuids is not None else None,
+            "maxRounds": max_rounds,
+            "maxFacts": max_facts,
+            "domainLimit": domain_limit,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/fixpoint", json=body)
+
+    # ===== Logic over the graph for agents (KG-P2) =====
+
+    def bind_pattern(self, pattern: List[Dict[str, Any]], limit: Optional[int] = None, describe: bool = False) -> Dict[str, Any]:
+        """Bind a graph pattern. A term is ``"?var"``, a uuid, or ``{"label", "prototype"}`` /
+        ``{"prototype"}`` / ``{"value"}`` resolved by structure (ambiguous → 409, nothing guessed).
+        ``describe=True`` adds each variable's literal value and each claim's provenance."""
+        if not pattern:
+            raise ValueError("pattern is required")
+        body = _without_nulls({"pattern": list(pattern), "limit": limit, "describe": True if describe else None})
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/bind", json=body)
+
+    def close_relation(self, predicate: str, as_: Optional[str] = None, include_alleged: bool = False,
+                       max_facts: Optional[int] = None, max_rounds: Optional[int] = None,
+                       edge_limit: Optional[int] = None, exclude_claims: Optional[List[str]] = None,
+                       describe: bool = False) -> Dict[str, Any]:
+        """KA4: transitive closure of one relation; each fact names the claims on its path and
+        (KA4b) its rule (``closure.base`` / ``closure.extend``).
+
+        KA4b (server 0.2.61+): ``exclude_claims`` re-runs with those claims read as absent
+        (``excluded.dropped``); ``describe=True`` adds ``claimsById`` and entity ``labels``.
+        An edge with a live opposing claim is ``contested`` with ``opposing``."""
+        if not predicate:
+            raise ValueError("predicate is required")
+        body = _without_nulls({"predicate": predicate, "as": as_, "includeAlleged": True if include_alleged else None,
+                               "maxFacts": max_facts, "maxRounds": max_rounds, "edgeLimit": edge_limit,
+                               **_proof_view_fields(exclude_claims, describe)})
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/closure", json=body)
+
+    def evaluate_joins(self, rules: List[Dict[str, Any]], include_alleged: bool = False,
+                       max_facts: Optional[int] = None, max_rounds: Optional[int] = None,
+                       edge_limit: Optional[int] = None, exclude_claims: Optional[List[str]] = None,
+                       describe: bool = False) -> Dict[str, Any]:
+        """KA4: rules over binary relations with joins (``[{"name", "ir"}]``), run in memory; nothing written.
+        KA4b: ``exclude_claims`` and ``describe`` as on :meth:`close_relation`."""
+        if not rules:
+            raise ValueError("rules is required")
+        body = _without_nulls({"rules": list(rules), "includeAlleged": True if include_alleged else None,
+                               "maxFacts": max_facts, "maxRounds": max_rounds, "edgeLimit": edge_limit,
+                               **_proof_view_fields(exclude_claims, describe)})
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/joins", json=body)
+
+    def ensure_predicate(self, name: str, create: bool = True) -> Dict[str, Any]:
+        """The Predicate concept for ``name`` (created once): ``{uuid, name, created}``."""
+        if not name:
+            raise ValueError("name is required")
+        body = _without_nulls({"name": name, "create": False if create is False else None})
+        return self._request("POST", f"{self.prototype_api_prefix}/predicates", json=body)
+
+    def check_membership(self, subject: str, category: str, candidate_threshold: Optional[float] = None) -> Dict[str, Any]:
+        """KG12: membership (from the graph) and typicality (a score), kept apart."""
+        if not subject or not category:
+            raise ValueError("subject and category are required")
+        body = _without_nulls({"subject": subject, "category": category, "candidateThreshold": candidate_threshold})
+        return self._request("POST", f"{self.prototype_api_prefix}/prototypes/membership", json=body)
+
+    # ===== Events & episodes (KG10 / KG13) =====
+    # An event is an action concept plus typed roles, each a concept uuid the
+    # graph already has. Roles: agent, patient, beneficiary, instrument,
+    # location, threat.
+
+    def record_event(
+        self,
+        action: str,
+        roles: Optional[Dict[str, str]] = None,
+        title: Optional[str] = None,
+        observed_at: Optional[str] = None,
+        episode: Optional[Dict[str, Any]] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+        private: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Record an event.
+
+        ``episode`` is ``{ uuid }`` to extend one or ``{ title, observedAt,
+        source }`` to open one. Returns ``{ ok, event, created, reused,
+        lineageKey, episode? }``; a role naming no concept is a 422.
+        """
+        if not action:
+            raise ValueError("action is required")
+        body = _without_nulls({
+            "action": action,
+            "roles": roles,
+            "title": title,
+            "observedAt": observed_at,
+            "episode": episode,
+            "provenance": provenance,
+            "private": private if isinstance(private, bool) else None,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/events", json=body)
+
+    def find_events(
+        self,
+        action: Optional[str] = None,
+        agent: Optional[str] = None,
+        patient: Optional[str] = None,
+        beneficiary: Optional[str] = None,
+        instrument: Optional[str] = None,
+        location: Optional[str] = None,
+        threat: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Find events by structure: each role given (a concept uuid) is a constraint.
+
+        Returns ``{ ok, constraints, walked, events, count, complete, limit }``.
+        """
+        constraints = _without_nulls({
+            "action": action,
+            "agent": agent,
+            "patient": patient,
+            "beneficiary": beneficiary,
+            "instrument": instrument,
+            "location": location,
+            "threat": threat,
+        })
+        if not constraints:
+            raise ValueError(
+                "find_events needs at least one role constraint "
+                "(action, agent, patient, beneficiary, instrument, location, threat)"
+            )
+        params = _without_nulls({**constraints, "limit": limit})
+        return self._request("GET", f"{self.prototype_api_prefix}/events", params=params)
+
+    def get_event(self, uuid: str) -> Dict[str, Any]:
+        """One event with its roles, provenance and the episodes that contain it."""
+        if not uuid:
+            raise ValueError("uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/events/{uuid}")
+
+    def get_episode(self, uuid: str) -> Dict[str, Any]:
+        """One episode with every event it contains."""
+        if not uuid:
+            raise ValueError("uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/episodes/{uuid}")
+
+    def recall_episodes(
+        self,
+        pattern: List[Dict[str, Any]],
+        event_variable: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Recall the episodes whose events satisfy a structural pattern.
+
+        Each match says why (bindings, derivation steps, fuzzy scores). Returns
+        ``{ ok, episodes: [{ episode, matches, ranking }], events, count, complete }``.
+        """
+        if not pattern:
+            raise ValueError("pattern is required")
+        body = _without_nulls({"pattern": pattern, "eventVariable": event_variable, "limit": limit})
+        return self._request("POST", f"{self.prototype_api_prefix}/episodes/recall", json=body)
+
+    # ===== Procedure runs (verified memory) =====
+
+    def record_procedure_run(
+        self,
+        procedure_uuid: str,
+        ok: bool,
+        verified_by: Optional[str] = None,
+        failure: Optional[str] = None,
+        site: Optional[str] = None,
+        evidence: Optional[str] = None,
+        version_uuid: Optional[str] = None,
+        version: Optional[int] = None,
+        held_out: bool = False,
+    ) -> Dict[str, Any]:
+        """Record one run of a procedure.
+
+        ``verified_by`` names who confirmed the outcome: ``"page" | "person" |
+        "tool" | "oracle" | "email" | "api"`` (only person, oracle, email and
+        api count as independent in the evaluation record). ``version_uuid``
+        or ``version`` names the procedure version that ran (default: the
+        current one); ``held_out=True`` marks a held-out validation case. The
+        server applies the lifecycle (draft -> verified -> retired / revived)
+        and the IR-S1 ``state`` (candidate -> validated -> promoted | retired).
+        Returns ``{ ok, run, status, state, previousStatus, retired, revived,
+        procedure }``. Only the procedure's owner may record its runs (403
+        otherwise); a version not of this procedure is a 400.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        if not isinstance(ok, bool):
+            raise ValueError("ok (boolean) is required")
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+            raise ValueError("version must be a positive integer")
+        body = _without_nulls({
+            "ok": ok,
+            "verifiedBy": verified_by,
+            "failure": failure,
+            "site": site,
+            "evidence": evidence,
+            "versionUuid": version_uuid,
+            "version": version,
+            "heldOut": True if held_out is True else None,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/runs", json=body)
+
+    def list_procedure_runs(self, procedure_uuid: str) -> Dict[str, Any]:
+        """A procedure's runs (oldest first), lifecycle ``status``, IR-S1 ``state``
+        and ``currentVersion`` ``{ uuid, version, state, stateBasis }`` (None
+        when the procedure has no versions).
+
+        The server has no separate runs route; this reads ``GET /procedures/:uuid``
+        and returns ``{ procedureId, status, state, currentVersion, lifecycle, runs }``.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        r = self._request("GET", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}")
+        lifecycle = r.get("lifecycle")
+        current = (lifecycle or {}).get("currentVersion") if isinstance(lifecycle, dict) else None
+        return {
+            "procedureId": r.get("id") or procedure_uuid,
+            "status": r.get("status"),
+            "state": r.get("state"),
+            "currentVersion": current or r.get("currentVersion"),
+            "lifecycle": lifecycle,
+            "runs": list(r.get("runs") or []),
+        }
+
+    def get_procedure_evaluation(self, procedure_uuid: str) -> Dict[str, Any]:
+        """The procedure's evaluation record, computed on read.
+
+        Per version (newest first): ``stats`` (runs, verifiedSuccesses,
+        failures, unverified, verifiedBy, lastRunAt, successRate, Wilson 95%
+        ``interval``), ``regression`` against the previous version (one-sided
+        Fisher exact, flagged at p < 0.05; ``tested: False`` when either side
+        has no runs), ``state`` and ``stateBasis``. Returns ``{ ok,
+        procedureId, procedure, versions, regression, unattributed, method }``.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/evaluation")
+
+    def search_verified_procedures(
+        self,
+        goal: Optional[str] = None,
+        site: Optional[str] = None,
+        include: Optional[Union[str, List[str]]] = "trusted",
+        limit: Optional[int] = None,
+        achieves: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Verified procedural recall: semantic on ``goal``, exact on ``site``.
+
+        LIFECYCLE1: trusted (validated or promoted) procedures only unless
+        ``include`` names ``"verified"``, ``"drafts"``, ``"retired"`` or
+        ``"all"`` (or a list). Each result carries ``status``, ``state``,
+        ``trusted`` and, when the procedure has versions, ``currentVersion``.
+        Returns ``{ ok, query, results, excluded, scanned }``. Distinct from
+        ``search_procedures`` (POST, by meaning only).
+
+        ACT5a (server after 0.2.65): ``achieves`` is an action concept's uuid
+        (``ground(term=..., role="action")`` finds one). Only procedures linked
+        to that action, or to one under it, are returned: a procedure linked to
+        ``order`` is found under ``acquire``. A link is a proposition:
+        ``assert_proposition(subject_uuid=procedure, predicate="achieves",
+        object_uuid=action)``. With ``goal`` the link filters the ranked pool;
+        ``achieves`` alone (or with ``site``) enumerates the linked procedures.
+        The lifecycle filter applies either way. The answer then adds
+        ``query.achieves``, ``results[].achieves``, ``excluded.otherAction``
+        and ``unlinked`` (procedures in the pool with no live link; ``None``
+        without a goal): a procedure with no link is not absent, so search
+        without ``achieves`` before concluding there is none. Sent only when given.
+        """
+        if not goal and not site and not achieves:
+            raise ValueError("goal or site is required (or achieves)")
+        inc = ",".join(include) if isinstance(include, (list, tuple)) else (include or "trusted")
+        params = _without_nulls({"goal": goal, "site": site, "include": inc, "limit": limit, "achieves": achieves or None})
+        out = self._request("GET", f"{self.prototype_api_prefix}/procedures/search", params=params)
+        if not isinstance(out, dict) or not isinstance(out.get("results"), list):
+            return out
+        results, dropped = _trust_filter(out["results"], inc)
+        out = {**out, "results": results}
+        if dropped:
+            excluded = dict(out.get("excluded") or {})
+            excluded["candidate"] = int(excluded.get("candidate") or 0) + dropped
+            out["excluded"] = excluded
+        return out
+
+    def get_procedure_lifecycle(self, procedure_uuid: str) -> Dict[str, Any]:
+        """LIFECYCLE1: one procedure's lifecycle on KSG's one set.
+
+        Reads ``GET /procedures/:uuid?source=dagjson`` (no graph compile; a
+        procedure stored without a dagJson is read in full). Returns
+        ``{ procedureId, status, state, trusted, legacy, legacyReason,
+        promotion, validation, currentVersion, runCount, lifecycle }``:
+        ``state`` is candidate | validated | promoted | retired, computed by KSG
+        from the run marks; ``trusted`` is true only for validated or promoted.
+        A missing procedure (or another owner's private one) raises 404.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        path = f"{self.prototype_api_prefix}/procedures/{procedure_uuid}"
+        try:
+            r = self._request("GET", path, params={"source": "dagjson"})
+        except requests.HTTPError as e:
+            if getattr(getattr(e, "response", None), "status_code", None) != 404:
+                raise
+            r = self._request("GET", path)
+        r = r if isinstance(r, dict) else {}
+        lc = r.get("lifecycle") if isinstance(r.get("lifecycle"), dict) else {}
+        state = r.get("state", lc.get("state"))
+        return {
+            "procedureId": r.get("id") or procedure_uuid,
+            "status": r.get("status", lc.get("status")),
+            "state": state,
+            "trusted": state in TRUSTED_PROCEDURE_STATES,
+            "legacy": bool(lc.get("legacy", r.get("legacy"))),
+            "legacyReason": lc.get("legacyReason", r.get("legacyReason")),
+            "promotion": lc.get("promotion"),
+            "validation": lc.get("validation"),
+            "currentVersion": lc.get("currentVersion", r.get("currentVersion")),
+            "runCount": len(r["runs"]) if isinstance(r.get("runs"), list) else 0,
+            "lifecycle": r.get("lifecycle"),
+        }
+
+    # ===== Procedure versions (capability model) =====
+    # Every version read carries ``state`` (candidate | validated | promoted |
+    # retired), computed from the runs of that version, with ``stateBasis``
+    # ("runs" | "superseded" | "status"), ``statusAsState``, ``lifecycle`` and
+    # ``statusDeprecated: True``. The hand-set ``status`` (draft, dogfood,
+    # tested, validated, stable, degraded, deprecated) is still returned and
+    # writable; it now decides only a retirement by hand (degraded/deprecated).
+
+    def create_procedure_version(
+        self,
+        procedure_uuid: str,
+        status: Optional[str] = None,
+        implementation: Optional[Dict[str, Any]] = None,
+        requires: Optional[List[str]] = None,
+        provides: Optional[List[str]] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Publish the next version of a procedure: ``{ ok, procedureVersion, capabilityResolution }``."""
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        body = _without_nulls({
+            "status": status,
+            "implementation": implementation,
+            "requires": requires,
+            "provides": provides,
+            "provenance": provenance,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/versions", json=body)
+
+    def list_procedure_versions(self, procedure_uuid: str) -> Dict[str, Any]:
+        """Every version, latest first, each with its ``state``: ``{ ok, procedureId, count, latest, versions, unattributedRuns }``."""
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/versions")
+
+    def get_procedure_version_by_number(self, procedure_uuid: str, version: int) -> Dict[str, Any]:
+        """One version by its number: ``{ ok, procedureVersion }``."""
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("version must be a positive integer")
+        return self._request("GET", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/versions/{version}")
+
+    def get_procedure_version(self, version_uuid: str) -> Dict[str, Any]:
+        """One version by its uuid, with its status history: ``{ ok, procedureVersion }``."""
+        if not version_uuid:
+            raise ValueError("version_uuid is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/procedure-versions/{version_uuid}")
+
+    def transition_procedure_version(
+        self,
+        version_uuid: str,
+        status: str,
+        reason: Optional[str] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Move a version to another hand-set status, recorded in its history.
+
+        The status is deprecated: ``state`` is computed from runs, and only
+        degraded or deprecated retire a version by hand.
+
+        Returns ``{ ok, procedureVersion, transition }``; 409 ``status_terminal``
+        out of deprecated, 409 ``status_unchanged`` for the same status.
+        """
+        if not version_uuid:
+            raise ValueError("version_uuid is required")
+        if not status:
+            raise ValueError("status is required")
+        body = _without_nulls({"status": status, "reason": reason, "provenance": provenance})
+        return self._request("POST", f"{self.prototype_api_prefix}/procedure-versions/{version_uuid}/status", json=body)
+
+    # ===== Verified facts =====
+    # Facts with status ``candidate | confirmed`` and provenance. Reads return
+    # confirmed facts unless ``include`` asks for more; a correction keeps the
+    # old fact as ``corrected``. Distinct from the legacy ``store_fact``.
+
+    def add_fact(
+        self,
+        subject: str,
+        predicate: str,
+        obj: Any,
+        status: str = "candidate",
+        provenance: Optional[Dict[str, Any]] = None,
+        visibility: Optional[str] = None,
+        confidence: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Add a fact, a ``candidate`` unless told otherwise: ``{ ok, fact }``."""
+        if not subject:
+            raise ValueError("subject is required")
+        if not predicate:
+            raise ValueError("predicate is required")
+        if obj is None or obj == "":
+            raise ValueError("obj is required")
+        body = _without_nulls({
+            "subject": subject,
+            "predicate": predicate,
+            "object": obj,
+            "status": status,
+            "provenance": provenance,
+            "visibility": visibility,
+            "confidence": confidence,
+        })
+        return self._request("POST", f"{self.prototype_api_prefix}/facts", json=body)
+
+    def list_facts(
+        self,
+        subject: Optional[str] = None,
+        predicate: Optional[str] = None,
+        include: Optional[Union[str, List[str]]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Facts about a subject (or, with no subject, the caller's own).
+
+        ``include``: ``"candidates" | "corrected" | "disputed" | "all"`` or a
+        list. Returns ``{ ok, facts, total, truncated, include }``.
+        """
+        inc = ",".join(include) if isinstance(include, (list, tuple)) else include
+        params = _without_nulls({"subject": subject, "predicate": predicate, "include": inc, "limit": limit})
+        return self._request("GET", f"{self.prototype_api_prefix}/facts", params=params)
+
+    def get_fact(self, fact_id: str) -> Dict[str, Any]:
+        """One fact with its provenance and history: ``{ ok, fact }``."""
+        if not fact_id:
+            raise ValueError("fact_id is required")
+        return self._request("GET", f"{self.prototype_api_prefix}/facts/{fact_id}")
+
+    def confirm_fact(
+        self,
+        fact_id: str,
+        by: Optional[str] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """A candidate fact becomes confirmed (idempotent on a confirmed one).
+
+        409 when the fact was corrected (confirm its ``replacedBy`` instead);
+        403 when the caller is not its owner.
+        """
+        if not fact_id:
+            raise ValueError("fact_id is required")
+        body = _without_nulls({"by": by, "provenance": provenance})
+        return self._request("POST", f"{self.prototype_api_prefix}/facts/{fact_id}/confirm", json=body)
+
+    def correct_fact(
+        self,
+        fact_id: str,
+        obj: Any,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Write a corrected value as a new confirmed fact; the old one is kept as ``corrected``."""
+        if not fact_id:
+            raise ValueError("fact_id is required")
+        if obj is None or obj == "":
+            raise ValueError("obj is required")
+        body = _without_nulls({"object": obj, "provenance": provenance})
+        return self._request("POST", f"{self.prototype_api_prefix}/facts/{fact_id}/correct", json=body)
+
+    # ===== Knowledge packs (PK1; needs a server newer than 0.2.59) =====
+
+    def export_pack(
+        self,
+        name: str,
+        version: str,
+        license: str,
+        prototypes: Optional[List[str]] = None,
+        procedures: Optional[List[str]] = None,
+        facts: Optional[List[str]] = None,
+        description: Optional[str] = None,
+        source: Optional[Dict[str, Any]] = None,
+        include_private: bool = False,
+    ) -> Dict[str, Any]:
+        """Export a chosen set as one ``ksg-pack/1``: ``{ok, pack, summary}``.
+
+        ``prototypes`` are uuids or names; ``procedures`` and ``facts`` are
+        ids. ``name``, ``version`` (semver) and ``license`` are required;
+        there is no default license. Read-only.
+
+        An item you may not read answers as a missing one (404) and fails the
+        whole export. Your own private items are held back: the server answers
+        400 and lists them unless ``include_private=True``. That is an
+        explicit opt-in, off by default, and only the literal ``True`` turns
+        it on; use it only when the owner has said those items may leave their
+        scope. Secret-shaped values are redacted (``summary["redactions"]``);
+        read a pack before you publish it.
+        """
+        if not name:
+            raise ValueError("name is required")
+        if not version:
+            raise ValueError("version is required (semver, for example 1.0.0)")
+        if not license:
+            raise ValueError("license is required (for example CC-BY-4.0)")
+        select = _without_nulls({"prototypes": prototypes, "procedures": procedures, "facts": facts})
+        if not any(isinstance(items, list) and items for items in select.values()):
+            raise ValueError("name at least one prototype, procedure or fact to export")
+        body = _without_nulls({
+            "name": name,
+            "version": version,
+            "license": license,
+            "description": description,
+            "source": source,
+        })
+        body["select"] = select
+        if include_private is True:
+            body["includePrivate"] = True
+        return self._request("POST", "/api2.0/packs/export", json=body)
+
+    def install_pack(self, pack: Any, dry_run: bool = False) -> Dict[str, Any]:
+        """Install a ``ksg-pack/1`` (a dict, or the file's JSON text) into the caller's own scope.
+
+        Needs an owner token. ``dry_run=True`` returns the plan and writes
+        nothing; run it first.
+
+        A pack grants no trust. Installed procedures are your private
+        candidates with no runs: do not recall them as trusted until a
+        verified run is recorded. Installed facts are third-party candidates
+        that keep what the pack stated under ``provenance``; only
+        ``confirm_fact`` makes one confirmed. The same pack again changes
+        nothing; a newer version supersedes what it replaces and deletes
+        nothing; the same version with other contents, or an older version,
+        is 409.
+        """
+        body = pack
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except ValueError:
+                body = None
+        if not isinstance(body, dict) or not body:
+            raise ValueError("pack is required: a ksg-pack/1 dict or its JSON text")
+        payload: Dict[str, Any] = {"pack": body}
+        if dry_run is True:
+            payload["dryRun"] = True
+        return self._request("POST", "/api2.0/packs/install", json=payload)
+
     # camelCase aliases: the JS client exposes both spellings, and agents port
     # call sites between the two SDKs. Parity is cheaper than a translation table.
     evaluatePrototypeMatch = evaluate_prototype_match
@@ -1073,6 +2202,24 @@ class KnowShowGoClient:
     def update_node_embedding(self, uuid: str) -> None:
         """Update/recompute node embedding"""
         self._request("POST", f"/api/nodes/{uuid}/embedding")
+
+    def supersede_node(
+        self,
+        uuid: str,
+        reason: Optional[str] = None,
+        order: Optional[str] = None,
+        superseded_by: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """NODE-SUPERSEDE1: retire one of the caller's own private nodes by versioning."""
+        data: Dict[str, Any] = {}
+        if reason is not None:
+            data["reason"] = reason
+        if order is not None:
+            data["order"] = order
+        if superseded_by is not None:
+            data["supersededBy"] = superseded_by
+        return self._request("POST", f"/api/nodes/{uuid}/supersede", json=data, owner_user_id=owner_user_id)
 
     # ===== ORM Methods =====
 
@@ -1148,13 +2295,72 @@ class KnowShowGoClient:
         data.update(_security_class_field(security_class, scope))
         return self._request("POST", "/api/assertions", json=data)
 
+    def assert_proposition(
+        self,
+        subject: Optional[str] = None,
+        predicate: Optional[str] = None,
+        value: Any = _UNSET,
+        obj: Any = _UNSET,
+        subject_uuid: Optional[str] = None,
+        subject_prototype: Optional[str] = None,
+        predicate_uuid: Optional[str] = None,
+        object_uuid: Optional[str] = None,
+        object_prototype: Optional[str] = None,
+        value_prototype: Optional[str] = None,
+        truth: Optional[float] = None,
+        source: Optional[str] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+        replace: bool = False,
+        security_class: Optional[str] = None,
+        scope: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """KG-P1: write a claim as a proposition of three ConceptObject uuids.
+
+        Each term may be a uuid or a surface form. The subject is found by
+        structure (label + prototype + scope) or created as an instance of
+        ``subject_prototype``; the predicate is a ``Predicate`` concept; a
+        literal ``value`` becomes a value node (EmailAddress, PhoneNumber, ...
+        under Value); ``obj`` + ``object_prototype`` resolves an entity. Two
+        instances bearing one label raise a 409 (candidates in the error body)
+        and nothing is written. ``replace=True`` supersedes the live claims for
+        this subject and predicate; nothing is deleted.
+        """
+        data: Dict[str, Any] = {
+            "subject": subject,
+            "subjectUuid": subject_uuid,
+            "subjectPrototype": subject_prototype,
+            "predicate": predicate,
+            "predicateUuid": predicate_uuid,
+            "objectUuid": object_uuid,
+            "objectPrototype": object_prototype,
+            "valuePrototype": value_prototype,
+            "truth": truth,
+            "source": source,
+            "provenance": provenance,
+            "replace": True if replace else None,
+        }
+        if value is not _UNSET:
+            data["value"] = value
+        if obj is not _UNSET:
+            data["object"] = obj
+        data = _without_nulls(data)
+        data.update(_security_class_field(security_class, scope))
+        return self._request("POST", "/api2.0/propositions", json=data)
+
     def get_assertions(
         self,
         subject: Optional[str] = None,
         predicate: Optional[str] = None,
-        obj: Optional[Any] = None
+        obj: Optional[Any] = None,
+        uuid: Optional[str] = None,
+        why: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Get assertions with optional filters"""
+        """Get assertions with optional filters, or one claim by ``uuid``.
+
+        ``why=True`` (WHY1) gives each claim a ``why`` block: sources with tier
+        and speaker, version chain, contested peers, model or Logic IR rule,
+        status with the reason. Another owner's private claim is simply absent.
+        """
         params = {}
         if subject:
             params["subject"] = subject
@@ -1162,8 +2368,43 @@ class KnowShowGoClient:
             params["predicate"] = predicate
         if obj is not None:
             params["object"] = obj
+        if uuid:
+            params["uuid"] = uuid
+        if why:
+            params["why"] = "true"
         result = self._request("GET", "/api/assertions", params=params)
         return result["assertions"]
+
+    def explain_claim(self, claim_uuid: str) -> Optional[Dict[str, Any]]:
+        """WHY1 / KSG-1: "why do we believe this?" for one claim.
+
+        Returns the claim with its ``why`` block (``sources``, ``versions``,
+        ``contested``, ``inference``, ``status``) or None when there is no such
+        claim the caller may read.
+        """
+        result = self._request("GET", "/api2.0/assertions", params={"uuid": claim_uuid, "why": "true"})
+        rows = result.get("assertions") if isinstance(result, dict) else None
+        return rows[0] if rows else None
+
+    def list_contradictions(
+        self,
+        visibility: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """WHY1 / KSG-2: the contradiction inbox.
+
+        Open contested sets the caller may read (their own private ones and
+        the public ones), each side with its source and tier, highest tier
+        first: ``{contradictions, total, truncated}``. Resolve one with
+        ``confirm_fact(side_uuid)`` or ``correct_fact(side_uuid, obj=...)``;
+        a new version supersedes every side, nothing is deleted.
+        """
+        params: Dict[str, Any] = {"contested": "true"}
+        if visibility:
+            params["visibility"] = visibility
+        if limit is not None:
+            params["limit"] = limit
+        return self._request("GET", "/api2.0/assertions", params=params)
 
     def vote_assertion(
         self,
@@ -1943,8 +3184,13 @@ class KnowShowGoClient:
         guards: Optional[Dict[str, Any]] = None,
         extra_props: Optional[Dict[str, Any]] = None,
         dag_json: Optional[Dict[str, Any]] = None,
+        visibility: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Create a Procedure DAG with steps and dependencies (stores canonical dagJson)."""
+        """Create a Procedure DAG with steps and dependencies (stores canonical dagJson).
+
+        KSG 0.2.64: with an owner the new procedure is private to that owner;
+        ``visibility="public"`` makes a commons one.
+        """
         data = {
             "title": title,
             "description": description,
@@ -1957,6 +3203,8 @@ class KnowShowGoClient:
             data["extraProps"] = extra_props
         if dag_json is not None:
             data["dagJson"] = dag_json
+        if visibility is not None:
+            data["visibility"] = visibility
         return self._request("POST", "/api/procedures", json=data)
 
     def get_procedure(
@@ -2034,7 +3282,8 @@ class KnowShowGoClient:
         title: str,
         description: str = "",
         mode: str = "schema_only",
-        provenance: Optional[Dict[str, Any]] = None
+        provenance: Optional[Dict[str, Any]] = None,
+        visibility: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a generalized reusable variant of a Procedure DAG"""
         data = {
@@ -2043,6 +3292,8 @@ class KnowShowGoClient:
             "mode": mode,
             "provenance": provenance
         }
+        if visibility is not None:
+            data["visibility"] = visibility
         return self._request(
             "POST",
             f"/api/procedures/{procedure_uuid}/generalize",
@@ -2076,27 +3327,29 @@ class KnowShowGoClient:
         self,
         query: str,
         top_k: int = 5,
-        include: Union[str, List[str]] = "verified",
+        include: Union[str, List[str]] = "trusted",
     ) -> List[Dict[str, Any]]:
         """Search for Procedure DAGs by semantic similarity.
 
-        KSG-L1: only verified (replayable) procedures unless ``include`` opts in
-        to ``"drafts"``, ``"retired"`` or ``"all"`` (or a list of them). Each hit
-        carries its lifecycle ``status``.
+        LIFECYCLE1: only trusted (validated or promoted) procedures unless
+        ``include`` opts in to ``"verified"``, ``"drafts"``, ``"retired"`` or
+        ``"all"`` (or a list of them). Each hit carries ``status``, ``state``
+        and ``trusted``.
         """
-        inc = ",".join(include) if isinstance(include, (list, tuple)) else (include or "verified")
+        inc = ",".join(include) if isinstance(include, (list, tuple)) else (include or "trusted")
         result = self._request(
             "POST",
             "/api/procedures/search",
             json={"query": query, "topK": top_k, "include": inc}
         )
-        return result["results"]
+        return _trust_filter(result["results"], inc)[0]
 
     def import_procedure_json(
         self,
         procedure: Dict[str, Any],
         form_element_category_prototype_uuid: Optional[str] = None,
-        provenance: Optional[Dict[str, Any]] = None
+        provenance: Optional[Dict[str, Any]] = None,
+        visibility: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Import a naive JSON procedure definition into a linked DAG"""
         data = {
@@ -2104,6 +3357,8 @@ class KnowShowGoClient:
             "formElementCategoryPrototypeUuid": form_element_category_prototype_uuid,
             "provenance": provenance
         }
+        if visibility is not None:
+            data["visibility"] = visibility
         return self._request("POST", "/api/procedures/import-json", json=data)
 
     # ===== Concept Objects (v0.2.2) =====
@@ -2150,7 +3405,7 @@ class KnowShowGoClient:
 
     def search_knowledge(
         self,
-        query: str,
+        query: Optional[str] = None,
         top_k: int = 10,
         similarity_threshold: float = 0.55,
         categories: Optional[List[str]] = None,
@@ -2159,9 +3414,61 @@ class KnowShowGoClient:
         owner_user_id: Optional[str] = None,
         agent_session_id: Optional[str] = None,
         knowledge_api_prefix: Optional[str] = None,
+        where: Optional[Dict[str, Any]] = None,
+        semantic_fallback: bool = False,
+        max_candidates: Optional[int] = None,
+        explain: bool = True,
     ) -> Dict[str, Any]:
-        """Unified search over concepts (incl. episodic) + Document/typed objects."""
+        """Unified search over concepts (incl. episodic) + Document/typed objects.
+
+        CM1: with ``where``, a typed question instead of a fuzzy one — the
+        instances of a category whose stored claims satisfy constraints::
+
+            search_knowledge(where={"type": "Requirement",
+                "all": [{"predicate": "portal", "op": "eq", "value": "Contoso Supplier Portal"}],
+                "not": [{"predicate": "form_code", "op": "starts_with", "value": "W-8"}]})
+
+        Operators: eq, in, starts_with, contains, gt, gte, lt, lte, exists;
+        groups all / any / not / knownNot / excludeKnown nest. Each constraint
+        is true, false or unknown per candidate (not(unknown) is unknown; a
+        candidate or model-inferred claim never matches). ``results`` holds
+        only candidates known to satisfy every constraint, each with ``match``
+        (constraints, claim ids, tiers, a ranking score that is not a
+        probability). Candidates that are unknown on a constraint come back
+        apart in ``unknown``: never report those, or the nearest text hit, as
+        a match. With ``where``, ``query`` is optional and only ranks. Without
+        ``where`` the call and its result are unchanged.
+        """
         prefix = knowledge_api_prefix or getattr(self, "prototype_api_prefix", None) or "/api2.0"
+        if isinstance(where, dict) and where:
+            data: Dict[str, Any] = {
+                "topK": top_k,
+                "similarityThreshold": similarity_threshold,
+                "where": where,
+            }
+            if query is not None:
+                data["query"] = query
+            if semantic_fallback is True:
+                data["semanticFallback"] = True
+            if max_candidates is not None:
+                data["maxCandidates"] = max_candidates
+            if explain is False:
+                data["explain"] = False
+            result = self._request(
+                "POST",
+                f"{prefix}/knowledge/search",
+                json=data,
+                owner_user_id=owner_user_id,
+                agent_session_id=agent_session_id,
+            )
+            return {
+                "ok": result.get("ok", True),
+                "query": result.get("query", query),
+                "count": result.get("count", len(result.get("results") or [])),
+                "results": result.get("results") or [],
+                "unknown": result.get("unknown") or [],
+                "where": result.get("where"),
+            }
         data = {
             "query": query,
             "topK": top_k,
@@ -2278,23 +3585,66 @@ class KnowShowGoClient:
         owner_user_id: Optional[str] = None,
         agent_session_id: Optional[str] = None,
         semantic_api_prefix: Optional[str] = None,
+        method: Optional[str] = None,
+        k: Optional[int] = None,
+        margin: Optional[float] = None,
+        targets: Optional[str] = None,
+        items: Optional[List[Dict[str, Any]]] = None,
+        floor: Optional[float] = None,
+        utterance: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Ground a claim's terms, or one term, to concepts (``POST /api2.0/ground``,
+        """R6a (server 0.2.62+): ``method="centroid"`` answers the top-k candidates with
+        similarity and the top-1/top-2 margin (``ambiguous`` below the threshold); ``items``
+        grounds a labelled list (E1). Reads only.
+
+        Ground a claim's terms, or one term, to concepts (``POST /api2.0/ground``,
         knowshowgo >= 0.2.24). Pass ``claim={"subject", "predicate", "object"}`` or
         ``term`` with ``role`` (``entity`` | ``class`` | ``predicate``). Each term comes back
         ``resolved`` (uuid, ``definedness``), ``ambiguous`` (``candidates``: ask which one),
         ``undefined`` (nothing is created) or ``literal``; the predicate in canonical form.
-        ``mentions`` are concept uuids already in the conversation. Reads only."""
-        if not claim and not term:
-            raise ValueError("ground requires claim {subject, predicate, object} or term")
+        ``mentions`` are concept uuids already in the conversation. Reads only.
+
+        ACT2 (server after 0.2.65): ``role="action"`` grounds a verb form ("ordered",
+        "log in") to its action concept; ``entity`` and ``class`` never return one.
+
+        ACT3a (server after 0.2.65): ``utterance`` reads text into ``{"frames", "unread"}``.
+        Each frame has a ``kind`` (``command`` | ``report`` | ``rule``), the ``action`` with
+        its grounding status, ``roles`` (each slot ``resolved`` | ``ambiguous`` |
+        ``undefined`` | ``literal``), ``unassigned`` slots with their role candidates,
+        ``values`` and a ``pattern`` whose ``triples`` go to ``bind_pattern``. Rules and the
+        action lexicon only: no model, no vector, nothing written. A ``rule`` frame is
+        returned, not compiled or stored. Treat ``undefined`` and ``unassigned`` as questions
+        to ask, never as answers. ``utterance`` is read on its own."""
+        if items is not None and method != "centroid":
+            raise ValueError("items needs method='centroid'")
         prefix = semantic_api_prefix or getattr(self, "prototype_api_prefix", None) or "/api2.0"
+        if utterance is not None:
+            if not isinstance(utterance, str) or not utterance.strip():
+                raise ValueError("utterance must be a non-empty string")
+            if claim or term is not None or items is not None or method is not None:
+                raise ValueError("utterance is read on its own: do not combine it with claim, term, method or items")
+            return self._request(
+                "POST",
+                f"{prefix}/ground",
+                json={"utterance": utterance, "ownerUserId": owner_user_id},
+                owner_user_id=owner_user_id,
+                agent_session_id=agent_session_id,
+            )
+        if not claim and not term and items is None:
+            raise ValueError("ground requires claim {subject, predicate, object} or term (or utterance)")
         body: Dict[str, Any] = {"ownerUserId": owner_user_id}
         if claim:
             body["claim"] = claim
-        else:
+        elif term is not None:
             body["term"] = term
             if role is not None:
                 body["role"] = role
+        if method is not None:
+            body["method"] = method
+        if method == "centroid":
+            body.update(_without_nulls({"k": k, "margin": margin, "targets": targets, "floor": floor}))
+            if items is not None:
+                body["items"] = list(items)
         if mentions is not None:
             body["mentions"] = mentions
         return self._request(
@@ -2641,6 +3991,27 @@ class KnowShowGoClient:
     def seed_social_layer(self, api_prefix: str = "/api2.0") -> Dict[str, Any]:
         prefix = (api_prefix or "/api2.0").rstrip("/") or "/api2.0"
         return self._request("POST", f"{prefix}/seed/social-layer", json={})
+
+    def seed_action_concepts(self, dry_run: bool = False, api_prefix: str = "/api2.0") -> Dict[str, Any]:
+        """ACT1: seed the action vocabulary (operators only; a write).
+
+        One concept per verb MEANING (``order (action)``, keyed by
+        ``senseKey: "action:<id>"``, with ``verbForms`` and ``is_a`` parents),
+        the role predicates (agent, patient, ...) and the link predicates
+        ``takes_role``, ``achieves``, ``acts_on``, ``performs``. Idempotent: a
+        second run writes nothing.
+
+        ``dry_run=True`` returns the report of what a run would write
+        (``report["writes"]``, ``report["preflight"]["lemmasAlreadyNamed"]``)
+        and writes nothing; run it first. When more than one active ``Action``
+        prototype exists the server refuses (409), dry run or not.
+        """
+        prefix = (api_prefix or "/api2.0").rstrip("/") or "/api2.0"
+        return self._request(
+            "POST",
+            f"{prefix}/seed/action-concepts",
+            json={"dryRun": True} if dry_run is True else {},
+        )
 
     def seed_logic_ir_primitives(self, api_prefix: str = "/api2.0") -> Dict[str, Any]:
         prefix = (api_prefix or "/api2.0").rstrip("/") or "/api2.0"
