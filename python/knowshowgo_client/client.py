@@ -990,10 +990,19 @@ class KnowShowGoClient:
         prototype_uuid: str = None,
         label: str = None,
         threshold: float = 0.85,
-        create_if_no_match: bool = True
+        create_if_no_match: bool = True,
+        embedding: List[float] = None,
+        embedding_space_id: str = None,
     ) -> Dict[str, Any]:
         """Fold an exemplar into the nearest prototype by centroid similarity,
-        creating a new prototype when nothing is similar enough."""
+        creating a new prototype when nothing is similar enough.
+
+        ``embedding`` with ``embedding_space_id`` sends a vector the caller embedded
+        with its own model (needs a server with prototype embedding spaces). The server stores it as the exemplar
+        unchanged and generalizes only within that space, never against text
+        prototypes; a vector of the wrong length for the space is refused. Both are
+        sent only when given, so the body of a text call is unchanged.
+        """
         data = {
             "conceptUuid": concept_uuid,
             "text": text,
@@ -1003,6 +1012,10 @@ class KnowShowGoClient:
             "threshold": threshold,
             "createIfNoMatch": create_if_no_match
         }
+        if embedding is not None:
+            data["embedding"] = list(embedding)
+        if embedding_space_id is not None:
+            data["embeddingSpaceId"] = embedding_space_id
         return self._request("POST", f"{self.prototype_api_prefix}/prototypes/generalize", json=data)
 
     def match_prototypes(
@@ -1013,6 +1026,7 @@ class KnowShowGoClient:
         threshold: float = 0.0,
         object: Optional[Dict[str, Any]] = None,
         evidence: Optional[bool] = None,
+        embedding_space_id: str = None,
     ) -> List[Dict[str, Any]]:
         """Rank existing prototypes by how typical the item is of each.
 
@@ -1027,6 +1041,10 @@ class KnowShowGoClient:
         ``evidence`` (which of the object's properties the prototype declares,
         own or inherited, and its ``isA`` lineage) and ``rankScore``, the order
         returned: score blended with property overlap by PROPERTY_OVERLAP_WEIGHT.
+
+        ``embedding_space_id`` (a server with prototype embedding spaces) scopes the match to prototypes
+        learned from vectors of the caller's own model; it needs ``embedding``.
+        Without it the match runs in the server's text space as before.
         """
         query_text = text if text is not None else (object_to_match_text(object) if object is not None else None)
         with_evidence = evidence if evidence is not None else object is not None
@@ -1037,6 +1055,8 @@ class KnowShowGoClient:
             "topK": window,
             "threshold": threshold,
         }
+        if embedding_space_id is not None:
+            data["embeddingSpaceId"] = embedding_space_id
         result = self._request("POST", f"{self.prototype_api_prefix}/prototypes/match", json=data)
         matches = result["matches"]
         if not with_evidence or not isinstance(matches, list):
