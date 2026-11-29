@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.lehelkovach/knowshowgo",
-  "description": "Durable, attributable memory for agents: facts with provenance, corrections kept as history, typed objects, procedures, and a public commons of concepts. Remote server; token from knowshowgo.com/developers.",
-  "version": "0.2.35",
+  "description": "Agent memory with receipts: facts with provenance, corrections kept as history, procedures.",
+  "version": "0.2.40",
   "websiteUrl": "https://knowshowgo.com",
   "repository": {
     "url": "https://github.com/lehelkovach/knowshowgo-client",
@@ -15,8 +15,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer ksg_… — mint one at https://knowshowgo.com/developers",
-          "isRequired": true,
+          "description": "Bearer ksg_… from https://knowshowgo.com/developers. Optional: OAuth clients sign in instead.",
+          "isRequired": false,
           "isSecret": true
         }
       ]
