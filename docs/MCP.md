@@ -77,7 +77,12 @@ The server describes itself at `https://api.knowshowgo.com/.well-known/mcp.json`
 (endpoint, transport, auth mode, where a token comes from, tool names). Its
 listing for the official MCP Registry is `mcp/server.json` in this repo,
 published by the `publish-mcp-registry.yml` workflow under the GitHub-verified
-namespace `io.github.lehelkovach`.
+namespace `io.github.lehelkovach`. `js/mcp_server_json.test.mjs` holds it to
+the registry schema it names: a description of at most 100 characters, a plain
+version no newer than this package, one `streamable-http` remote on https, and
+an `Authorization` header marked secret and optional, because OAuth clients
+sign in instead. Publishing is a manual workflow run, and nothing runs it
+automatically.
 
 ## Feedback
 
