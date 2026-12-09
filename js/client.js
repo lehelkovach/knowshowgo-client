@@ -1866,6 +1866,27 @@ export class KnowShowGoClient {
   }
 
   /**
+   * PROC-COPY1: your own private copy of a procedure you may read (a shared
+   * one, or your own), at its current version or the one `version` /
+   * `version_uuid` names. The copy carries that version's steps, goal, site
+   * and inputs, and starts as your `candidate` whatever the source's state:
+   * your runs on it (`record_procedure_run` with the copy's id) are its
+   * evidence, and the source's evaluation never moves. `copiedFrom` names
+   * the source `{ procedureId, versionUuid, version, title, state, copiedAt }`;
+   * nothing is written on the source. Copying a version you already copied
+   * returns that copy with `created: false`. Resolves to `{ ok, id,
+   * procedure_uuid, created, procedure, copiedFrom }`. Another owner's private
+   * procedure is a 404 (as for a missing one); a call with no owner is a 401.
+   */
+  copy_procedure(procedure_uuid, { version, version_uuid, title } = {}) {
+    if (!procedure_uuid) throw new Error('procedure_uuid is required');
+    if (version != null && (!Number.isInteger(version) || version < 1)) throw new Error('version must be a positive integer');
+    return this._request('POST', `${this.prototypeApiPrefix}/procedures/${encodeURIComponent(procedure_uuid)}/copy`, {
+      json: withoutNulls({ version, versionUuid: version_uuid, title })
+    });
+  }
+
+  /**
    * A procedure's runs (oldest first), lifecycle `status`, IR-S1 `state`, and
    * `currentVersion: { uuid, version, state, stateBasis }` (null when the
    * procedure has no versions). The server has no separate runs route; this

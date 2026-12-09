@@ -1796,6 +1796,33 @@ class KnowShowGoClient:
         })
         return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/runs", json=body)
 
+    def copy_procedure(
+        self,
+        procedure_uuid: str,
+        version: Optional[int] = None,
+        version_uuid: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """PROC-COPY1: your own private copy of a procedure you may read.
+
+        Copies the current version, or the one ``version`` / ``version_uuid``
+        names: its steps, goal, site and inputs. The copy starts as your
+        ``candidate`` whatever the source's state; your runs on it are its
+        evidence and the source's evaluation never moves. ``copiedFrom`` names
+        the source ``{ procedureId, versionUuid, version, title, state,
+        copiedAt }``; nothing is written on the source. Copying a version you
+        already copied returns that copy with ``created: False``. Returns
+        ``{ ok, id, procedure_uuid, created, procedure, copiedFrom }``. Another
+        owner's private procedure is a 404 (as for a missing one); a call with
+        no owner is a 401.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+            raise ValueError("version must be a positive integer")
+        body = _without_nulls({"version": version, "versionUuid": version_uuid, "title": title})
+        return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/copy", json=body)
+
     def list_procedure_runs(self, procedure_uuid: str) -> Dict[str, Any]:
         """A procedure's runs (oldest first), lifecycle ``status``, IR-S1 ``state``
         and ``currentVersion`` ``{ uuid, version, state, stateBasis }`` (None

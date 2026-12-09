@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+- **PROC-COPY1: `copy_procedure`, your own private copy of a shared procedure** (paired with KSG's unreleased `POST /api2.0/procedures/:uuid/copy`).
+  - **JS (npm):** `copy_procedure(procedure_uuid, { version, version_uuid, title })` → `{ ok, id, procedure_uuid, created, procedure, copiedFrom }`. The copy starts as your `candidate`; `copiedFrom` names the source `{ procedureId, versionUuid, version, title, state, copiedAt }`; record runs on the copy's id. `created: false` when you already copied that version; another owner's private procedure is a 404; no owner is a 401. Test: `js/server_parity.test.mjs` (1 new).
+  - **Python (PyPI):** `copy_procedure(procedure_uuid, version=None, version_uuid=None, title=None)`, the same. Test: `python/tests/test_server_parity.py` (1 new).
+  - **`js/capabilities.json` synced from KSG `dev`** (`npm run sync:capabilities`): the `copy_procedure` route, plus the `text-search-embedless`, `local-embedder` and `search-mixed-models` features KSG `dev` already had; the README capability table names them (the contract test required it) and `docs/API.md` has the new method. Nothing published.
+
 - **MCP-DOCS1: one page from zero to a working agent, and the public docs made true.** An outside-developer test (2026-12-09) stopped at the docs; this fixes what it found on the client side.
   - **New `docs/QUICKSTART-MCP.md`**, linked first from the README, `docs/MCP.md` and `llms.txt`: access (by invite today; one marked placeholder for how to get an invite), a token from the signed-in developer docs page, one curl, Claude Code and Cursor setup, the five acceptance tasks K1–K5 with their output, and limits and errors.
   - **Runnable examples `examples/mcp/k1-remember.mjs` … `k5-private.mjs`** with the official MCP SDK (`@modelcontextprotocol/sdk` 1.32.2, a new devDependency). `js/mcp_examples_live.test.mjs` starts a KnowShowGo from `KSG_SERVICE_DIR` (in-memory store, mock embedder, token auth on), runs all five, checks the output the page shows and that the page names no tool the server does not serve; it skips without `KSG_SERVICE_DIR`.
