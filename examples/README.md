@@ -17,3 +17,19 @@ KSG_API_URL=http://127.0.0.1:3000 KSG_API_TOKEN=… node examples/tour.mjs
 
 The knowshowgo repo runs it against an in-memory server in
 `tests/dev-ladder/ac1-client-tour.test.js`.
+
+## MCP examples (`mcp/`)
+
+`mcp/k1-remember.mjs` … `mcp/k5-private.mjs` are the five tasks of the
+[MCP quick start](../docs/QUICKSTART-MCP.md), written with the official MCP SDK
+(`@modelcontextprotocol/sdk`, installed by `npm install` in this repository).
+They read `KSG_API_TOKEN` (and `KSG_API_TOKEN_B` for K5) and, optionally,
+`KSG_MCP_URL` from the environment, and use fake data:
+
+```sh
+KSG_API_TOKEN=ksg_… node examples/mcp/k1-remember.mjs
+```
+
+`js/mcp_examples_live.test.mjs` runs all five against a KnowShowGo it starts
+itself (`KSG_SERVICE_DIR` names the server checkout) and checks the output the
+quick start shows.
