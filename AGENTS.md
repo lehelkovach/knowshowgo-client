@@ -265,7 +265,6 @@ returns 503 rather than issuing an unverifiable token.
 | Prefer | |
 |---|---|
 | Local KSG `dev` | `http://127.0.0.1:3000` |
-| Dev/demo VM | `144.24.32.97` (often firewalled) |
 | Prod | use client **`main`**, not this tip |
 
 ## Cloud

@@ -14,7 +14,7 @@ import { KnowShowGoClient } from '@lehelkovach/knowshowgo-client';
 
 const client = KnowShowGoClient.publicApi({
   defaultOwnerUserId: 'my-app',
-  authToken: process.env.KSG_API_TOKEN,   // https://knowshowgo.com/developers
+  authToken: process.env.KSG_API_TOKEN,   // from https://knowshowgo.com/developers/docs (signed in)
 });
 await client.connect();
 
@@ -44,9 +44,10 @@ client.connect()
 
 | Start here | |
 |---|---|
+| [**Quick start: an agent with memory over MCP**](docs/QUICKSTART-MCP.md) | From zero to an agent that remembers, corrects, shows its grounds, reuses a procedure and keeps private facts private: access, a token, one curl, Claude Code and Cursor setup, and five runnable examples with their output. |
 | [**Using the API: one guide**](docs/USING-THE-API.md) | Everything in one page: what it is from the bottom, identity, create/read/update/delete for every primitive, recipes for agent memory, app records, topic registries, ontologies, logic and procedures, a section for AI agents, and what is designed vs how it works today. |
 | [**What is KnowShowGo?**](docs/WHAT-IS-KNOWSHOWGO.md) | The problem, the idea, the use cases. Plain language, no code. |
-| [**Installation**](docs/INSTALL.md) | npm, pip, choosing a server, configuration, troubleshooting. |
+| [**Installation**](docs/INSTALL.md) | Installing from GitHub (JavaScript and Python), the hosted API, configuration, troubleshooting. |
 | [**Getting started**](docs/GETTING-STARTED.md) | A fifteen-minute hands-on tour, JavaScript and Python side by side. |
 | [**The bare bones**](docs/BASICS.md) | Concept → prototype → ontology → object → version → claim → belief → logic, in code, from the atom up. |
 
@@ -62,8 +63,8 @@ client.connect()
 |---|---|
 | [**What KnowShowGo can do**](#what-knowshowgo-can-do) | Every server capability, when an agent should use it, one example each. |
 | [**API reference**](docs/API.md) | Every method, grouped by domain, JS and Python. |
-| Live API | `https://api.knowshowgo.com` · manifest at `GET /api/release` · tokens at <https://knowshowgo.com/developers> |
-| MCP | `POST https://api.knowshowgo.com/mcp` serves the memory tools (`remember`, `ask`, `recall`, …) to Claude Code, Cursor and any MCP client with the same token. Setup and tool list: [`docs/MCP.md`](docs/MCP.md). |
+| Live API | `https://api.knowshowgo.com` · manifest at `GET /api/release` · tokens on <https://knowshowgo.com/developers/docs> (signed in; accounts are by invite today) |
+| MCP | `POST https://api.knowshowgo.com/mcp` serves the memory tools (`remember`, `ask`, `recall`, …) to Claude Code, Cursor and any MCP client with the same token. Start with the [quick start](docs/QUICKSTART-MCP.md); reference: [`docs/MCP.md`](docs/MCP.md). |
 | Demos | <https://knowshowgo.com/demo/> · taxonomy of prototypes at <https://knowshowgo.com/taxonomy/> |
 | Tour | [`examples/tour.mjs`](examples/tour.mjs): the SDK end to end with fake data, against any running server ([how to run it](examples/README.md)) |
 | Plans | Rung status: [`docs/DEV-LADDER.md`](docs/DEV-LADDER.md). What runs next: the Sprint queue in osl-oc-agent [`docs/IDEAS-BACKLOG.md`](https://github.com/lehelkovach/osl-oc-agent/blob/dev/docs/IDEAS-BACKLOG.md) |
@@ -120,15 +121,15 @@ first, which reports what a run would write and writes nothing.
 
 ## Install
 
+Neither package is on npm or PyPI yet. Install from GitHub:
+
 ```bash
-npm install @lehelkovach/knowshowgo-client      # Node 18+
-pip install knowshowgo-client                   # Python 3.8+, depends on requests
+npm install git+https://github.com/lehelkovach/knowshowgo-client.git                                # Node 18+
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"          # Python 3.8+, depends on requests
 ```
 
-Registry publication is in progress; until the first version appears, install
-from GitHub (`git+https://github.com/lehelkovach/knowshowgo-client.git#dev`, or
-a tag from the [tags page](https://github.com/lehelkovach/knowshowgo-client/tags)).
-Details and a local-server option: [Installation](docs/INSTALL.md).
+Both install the `main` branch; add `#<tag>` (npm) or `@<tag>` before `#subdirectory` (pip) for a tag from the
+[tags page](https://github.com/lehelkovach/knowshowgo-client/tags). Details: [Installation](docs/INSTALL.md).
 
 ## What you get
 

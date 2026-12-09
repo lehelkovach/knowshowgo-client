@@ -15,28 +15,29 @@ is short, has no code, and explains the words used below.
   `fetch`.
 - **Python:** Python 3.8 or newer and the `requests` package, which the
   package installs for you.
-- **A KnowShowGo service to talk to.** Two options:
-  - the **hosted API** at `https://api.knowshowgo.com`, with an API token from
-    the developer portal at <https://knowshowgo.com/developers>, or
-  - a **local server** on your machine, no token needed. See
-    [section 11](#11-run-your-own-server).
+- **A KnowShowGo service to talk to:** the **hosted API** at
+  `https://api.knowshowgo.com`, with an API token from the developer docs page,
+  <https://knowshowgo.com/developers/docs> (signed in). Accounts are by invite
+  today; see the [MCP quick start](QUICKSTART-MCP.md#1-get-access).
 
 The examples below assume the hosted API with a token in the environment
-variable `KSG_API_TOKEN`. For a local server, drop the token and point the
-client at `http://127.0.0.1:3000`.
+variable `KSG_API_TOKEN`.
 
 ## 2. Install
 
+Neither package is on npm or PyPI yet; install from GitHub:
+
 ```bash
 # JavaScript
-npm install @lehelkovach/knowshowgo-client
+npm install git+https://github.com/lehelkovach/knowshowgo-client.git
 
 # Python
-pip install knowshowgo-client
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"
 ```
 
-To pin a specific release instead, install from a tag on the
-[releases page](https://github.com/lehelkovach/knowshowgo-client/tags). Client
+To pin a specific release instead, add a tag from the
+[tags page](https://github.com/lehelkovach/knowshowgo-client/tags): `#<tag>`
+for npm, `@<tag>` before `#subdirectory` for pip. Client
 and server releases pair by version; the pairing rule is the server's
 [`VERSION-MATRIX.md`](https://github.com/lehelkovach/knowshowgo/blob/main/docs/VERSION-MATRIX.md).
 
@@ -75,8 +76,8 @@ What the two settings mean:
 - `defaultOwnerUserId` is your **namespace**. Private things you write belong
   to it, and reads are scoped to it. Pick a stable string per user or per app.
 - `authToken` is a server-issued token that proves you hold that namespace.
-  The hosted API requires one for writes; on server 0.2.55 (live) reads
-  without a token see only the public commons. From server **0.2.56** (cut, not deployed yet) the hosted API also answers `401` to any `/api*` call without a token, reads included; on **0.2.55** (live) such calls still work and are counted. Get a token now so nothing breaks when 0.2.56 deploys.
+  The hosted API needs one for every `/api*` call, reads included, and
+  answers `401` without it (the release manifest, `GET /api/release`, is open).
 
 `connect()` fetches the server's release manifest. Pass
 `expected_release: 'vX.Y.Z'` to fail fast if the server is not the version you
@@ -349,54 +350,45 @@ Two rules to remember:
 
 - A verified token **overrides** any owner header. A token for `bob` cannot
   read `alice`'s private objects by claiming to be `alice`.
-- Without a token the identity is a soft header. Fine for a local server you
-  control; on the hosted API, writes require a token.
+- Without a token the identity is a soft header, which anyone can type. The
+  hosted API does not accept it: every `/api*` call there except the release
+  manifest needs a token.
 
 You can mint, list and revoke tokens from the SDK too: `create_api_token`,
 `list_api_tokens`, `revoke_api_token`. Token values are shown once at issue
-and never stored by the server. The portal at
-<https://knowshowgo.com/developers> does the same thing in a browser.
+and never stored by the server. The developer docs page,
+<https://knowshowgo.com/developers/docs>, does the same thing in a browser.
 
-## 11. Run your own server
+## 11. Point the client at another server
 
-No database required for a first run; the in-memory backend is enough.
-
-```bash
-git clone https://github.com/lehelkovach/knowshowgo && cd knowshowgo
-npm ci
-PORT=3000 KSG_MEMORY_BACKEND=in-memory npm start
-# http://127.0.0.1:3000/health
-```
-
-Then point the client at it. No token is needed locally.
+The server's source is not public today, so the hosted API is the server to
+use. If you are given another KnowShowGo base URL (a colleague's server, for
+example), pass it as `baseUrl`:
 
 ```js
 const client = new KnowShowGoClient({
-  baseUrl: 'http://127.0.0.1:3000',
-  defaultOwnerUserId: 'me',
+  baseUrl: 'https://ksg.example.test',
+  authToken: process.env.KSG_API_TOKEN,
 });
 ```
 
 ```python
-client = KnowShowGoClient(base_url="http://127.0.0.1:3000", default_owner_user_id="me")
+client = KnowShowGoClient(base_url="https://ksg.example.test", auth_token=os.environ["KSG_API_TOKEN"])
 ```
 
 Or set `KSG_API_URL` in the environment and construct the client with no
 `baseUrl`; the SDK resolves explicit argument, then `KSG_API_URL`, then
 `KSG_PUBLIC_API_URL`, then `http://localhost:3000`.
 
-An in-memory server forgets everything on restart and uses a text fallback
-instead of embeddings. For a persistent local setup with ArangoDB and a real
-embedding model, follow the server's
-[`QUICKSTART.md`](https://github.com/lehelkovach/knowshowgo/blob/main/docs/QUICKSTART.md).
-
 ## 12. Common mistakes
 
 - **Nothing comes back from search.** On a server without an embedding model,
   search is a text match; use a word that appears in what you stored. Also
   check that you are reading under the same `defaultOwnerUserId` you wrote with.
-- **401 on write.** The hosted API requires a bearer token for writes. Get one
-  from the developer portal and pass it as `authToken`.
+- **401.** The hosted API needs a bearer token on every `/api*` call except
+  the release manifest. Create one on the developer docs page
+  (<https://knowshowgo.com/developers/docs>) and pass it as `authToken`. A 401
+  with a token means the token is malformed, expired or revoked.
 - **Two objects where you expected one.** `upsert_object` identifies an object
   by title within a category. Different title, different object. Same title,
   same category: a new version of the same object.

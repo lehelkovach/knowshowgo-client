@@ -10,19 +10,14 @@ KnowShowGo service, and you are done. No build step, no native dependencies.
 Requires **Node.js 18 or newer**. The SDK is ESM and uses the runtime's
 built-in `fetch`.
 
-```bash
-npm install @lehelkovach/knowshowgo-client
-```
+The package is not on the npm registry yet. Install it from GitHub:
 
-> The package is being published to the npm registry. Until the first
-> published version appears there, install straight from GitHub:
->
-> ```bash
-> # latest integration tip
-> npm install git+https://github.com/lehelkovach/knowshowgo-client.git#dev
-> # or a release tag, from https://github.com/lehelkovach/knowshowgo-client/tags
-> npm install git+https://github.com/lehelkovach/knowshowgo-client.git#<tag>
-> ```
+```bash
+# the main branch
+npm install git+https://github.com/lehelkovach/knowshowgo-client.git
+# or a release tag, from https://github.com/lehelkovach/knowshowgo-client/tags
+npm install git+https://github.com/lehelkovach/knowshowgo-client.git#<tag>
+```
 
 ```js
 import { KnowShowGoClient } from '@lehelkovach/knowshowgo-client';
@@ -38,33 +33,30 @@ hosted API's CORS policy is advertised at `GET /api/release` under `api.cors`.
 
 Requires **Python 3.8 or newer**. The only dependency is `requests`.
 
-```bash
-pip install knowshowgo-client
-```
+The package is not on PyPI yet. Install it from GitHub:
 
-> Until the first version is on PyPI, install from GitHub:
->
-> ```bash
-> pip install "git+https://github.com/lehelkovach/knowshowgo-client.git@dev#subdirectory=python"
-> # or pin a tag: ...@<tag>#subdirectory=python
-> ```
+```bash
+# the main branch
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"
+# or pin a tag
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git@<tag>#subdirectory=python"
+```
 
 ```python
 from knowshowgo_client import KnowShowGoClient
 ```
 
-## 3. Choose a server
+## 3. The server
 
-| Option | Base URL | Needs a token? | Good for |
-|---|---|---|---|
-| **Hosted API** | `https://api.knowshowgo.com` | Yes (writes today; every `/api*` call from server 0.2.56) | Real use, shared memory across machines |
-| **Local, in-memory** | `http://127.0.0.1:3000` | No | Trying things, tests. Forgets on restart; text-match search instead of embeddings |
-| **Local, persistent** | `http://127.0.0.1:3000` | No | Development with real embeddings and a database |
+The server is the hosted API at `https://api.knowshowgo.com`. It needs a token
+on every `/api*` call except the release manifest (`GET /api/release`). The
+server's source is not public today; if you are given another KnowShowGo base
+URL, pass it as `baseUrl` (see Configuration below).
 
-### Hosted
-
-Get a token at <https://knowshowgo.com/developers>. Put it in the environment
-and never in code:
+Accounts are by invite today; see the
+[MCP quick start](QUICKSTART-MCP.md#1-get-access). Signed in, create a token
+on the developer docs page, <https://knowshowgo.com/developers/docs>. Put it in
+the environment and never in code:
 
 ```bash
 export KSG_API_TOKEN=ksg_...
@@ -83,35 +75,9 @@ client = KnowShowGoClient.public_api(
 )
 ```
 
-On server 0.2.55 (live), reads of public concepts work without a token; writes,
-and reads of your own private data, need one. From server **0.2.56** (cut, not deployed yet) the hosted API also answers `401` to any `/api*` call without a token, reads included; on **0.2.55** (live) such calls still work and are counted. Get a token now so nothing breaks when 0.2.56 deploys.
-
 The same token also opens the server's MCP endpoint (`POST /mcp`) for Claude
-Code, Cursor and other MCP clients, with no SDK in between. See
-[`MCP.md`](MCP.md).
-
-### Local, in-memory
-
-```bash
-git clone https://github.com/lehelkovach/knowshowgo && cd knowshowgo
-npm ci
-PORT=3000 KSG_MEMORY_BACKEND=in-memory npm start
-curl http://127.0.0.1:3000/health
-```
-
-```js
-const client = new KnowShowGoClient({ baseUrl: 'http://127.0.0.1:3000', defaultOwnerUserId: 'me' });
-```
-
-```python
-client = KnowShowGoClient(base_url="http://127.0.0.1:3000", default_owner_user_id="me")
-```
-
-### Local, persistent
-
-Follow the server's
-[`QUICKSTART.md`](https://github.com/lehelkovach/knowshowgo/blob/main/docs/QUICKSTART.md)
-for ArangoDB and an embedding provider.
+Code, Cursor and other MCP clients, with no SDK in between. See the
+[MCP quick start](QUICKSTART-MCP.md).
 
 ## 4. Configuration
 
@@ -161,9 +127,13 @@ the `dev` branch of the server; `main` with `main`; a release tag
 
 ## 7. Upgrading
 
+Run the install command from sections 1 and 2 again (with a newer tag if you
+pinned one); for pip add `--force-reinstall`, because the version number of the
+branch may not have changed:
+
 ```bash
-npm update @lehelkovach/knowshowgo-client
-pip install --upgrade knowshowgo-client
+npm install git+https://github.com/lehelkovach/knowshowgo-client.git
+pip install --force-reinstall "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"
 ```
 
 New methods land under `/api2.0`; the `/api` prefix stays as a
@@ -174,9 +144,9 @@ server that has not moved yet.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `401` on a write (or, from server 0.2.56, on any call) | hosted API requires a bearer token | pass `authToken` |
-| `401` with a token | token malformed, expired or revoked | mint a new one at the portal |
-| Search returns nothing | server has no embedding model, so search is text match | use a word that appears in what you stored; or run a persistent local server |
+| `401` on a call | the hosted API needs a bearer token on every `/api*` call except `GET /api/release` | pass `authToken` |
+| `401` with a token | token malformed, expired or revoked | create a new one on <https://knowshowgo.com/developers/docs> |
+| Search returns nothing | the server matched no stored text closely enough | use a word that appears in what you stored; check you read under the same owner you wrote with |
 | Private objects not visible | reading under a different owner than you wrote with | same `defaultOwnerUserId`, or the token for that owner |
 | `expected release` error from `connect()` | you pinned a version the server does not run | drop the pin, or point at the matching server |
 | Request hangs | slow server, default timeout 30 s | lower `timeoutMs`; check `GET /health` |

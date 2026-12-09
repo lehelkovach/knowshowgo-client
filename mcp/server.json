@@ -15,7 +15,7 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer ksg_… from https://knowshowgo.com/developers. Optional: OAuth clients sign in instead.",
+          "description": "Bearer ksg_… from https://knowshowgo.com/developers/docs (signed in). Optional: OAuth clients sign in instead.",
           "isRequired": false,
           "isSecret": true
         }

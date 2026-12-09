@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+- **MCP-DOCS1: one page from zero to a working agent, and the public docs made true.** An outside-developer test (2026-12-09) stopped at the docs; this fixes what it found on the client side.
+  - **New `docs/QUICKSTART-MCP.md`**, linked first from the README, `docs/MCP.md` and `llms.txt`: access (by invite today; one marked placeholder for how to get an invite), a token from the signed-in developer docs page, one curl, Claude Code and Cursor setup, the five acceptance tasks K1–K5 with their output, and limits and errors.
+  - **Runnable examples `examples/mcp/k1-remember.mjs` … `k5-private.mjs`** with the official MCP SDK (`@modelcontextprotocol/sdk` 1.32.2, a new devDependency). `js/mcp_examples_live.test.mjs` starts a KnowShowGo from `KSG_SERVICE_DIR` (in-memory store, mock embedder, token auth on), runs all five, checks the output the page shows and that the page names no tool the server does not serve; it skips without `KSG_SERVICE_DIR`.
+  - **Corrected:** tokens are on `/developers/docs` (not `/developers`); the stale "0.2.55 (live) … 0.2.56 not deployed" lines; install shown from GitHub first (verified for npm and pip, branch and tag), since neither package is published; the link to the private server repo's MCP doc (the needed contract text is now in `docs/MCP.md`); the self-host sections that cloned a private repo; the registry listing claim (not listed today; the workflow has never run); the dev host (removed from public docs and AGENTS.md); the hard-coded tool count (now "what `tools/list` returns"; `save_procedure` and `record_procedure_run` added to the table); "reads of the commons need no token" (the hosted API needs one on every `/api*` call except the release manifest). Nothing published.
+
 ## [0.2.40] - 2026-11-18 (paired with KSG 0.2.69)
 
 - **Release commit:** version 0.2.40 in `package.json`, `package-lock.json`, `python/pyproject.toml` and `python/knowshowgo_client/__init__.py`; `js/capabilities.json` synced from the KSG 0.2.69 release commit (LIFECYCLE1 `whenToUse` text and `since` 0.2.69 stamps). To `main` and the release bundle only; not published to npm or PyPI.
