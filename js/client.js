@@ -1087,6 +1087,10 @@ export class KnowShowGoClient {
   // Generalize an exemplar into a category: the service embeds it (if needed),
   // finds the nearest prototype by centroid similarity, and folds it in,
   // creating a new prototype when nothing is similar enough.
+  // `embedding` + `embedding_space_id` (needs a server with prototype embedding spaces) send a vector the caller
+  // embedded with its own model: stored as the exemplar unchanged, generalized only
+  // within that space, never against text prototypes; a wrong-length vector is
+  // refused. Both are sent only when given, so a text call's body is unchanged.
   generalize_from_exemplar({
     concept_uuid = null,
     text = null,
@@ -1094,19 +1098,22 @@ export class KnowShowGoClient {
     prototype_uuid = null,
     label = null,
     threshold = 0.85,
-    create_if_no_match = true
+    create_if_no_match = true,
+    embedding = null,
+    embedding_space_id = null
   } = {}) {
-    return this._request('POST', `${this.prototypeApiPrefix}/prototypes/generalize`, {
-      json: {
-        conceptUuid: concept_uuid,
-        text,
-        jsonObj: json_obj,
-        prototypeUuid: prototype_uuid,
-        label,
-        threshold,
-        createIfNoMatch: create_if_no_match
-      }
-    });
+    const json = {
+      conceptUuid: concept_uuid,
+      text,
+      jsonObj: json_obj,
+      prototypeUuid: prototype_uuid,
+      label,
+      threshold,
+      createIfNoMatch: create_if_no_match
+    };
+    if (embedding != null) json.embedding = Array.from(embedding);
+    if (embedding_space_id != null) json.embeddingSpaceId = embedding_space_id;
+    return this._request('POST', `${this.prototypeApiPrefix}/prototypes/generalize`, { json });
   }
 
   // Match a perceived item (text or embedding) against existing prototypes.
@@ -1116,6 +1123,10 @@ export class KnowShowGoClient {
   // value centroid drifts toward the shape of the data, so "Card number" would
   // rank closer to `cvv` than to `number`.
   //
+  // `embedding_space_id` (server with prototype embedding spaces) scopes the match to
+  // prototypes learned from the caller's own model's vectors; it needs `embedding`.
+  // Without it the match runs in the server's text space as before.
+  //
   // Pass `object` (a label plus properties, e.g. `{ label, properties: { birthDate,
   // works_for } }`) to classify a structured thing. Each match then carries
   // `typicality` (cosine to the prototype's centroid), `evidence` (which of the
@@ -1123,15 +1134,16 @@ export class KnowShowGoClient {
   // schema.org taxonomy) and `rankScore`, the order the list is returned in:
   // score blended with property overlap by PROPERTY_OVERLAP_WEIGHT. A prototype
   // outside the taxonomy, or no taxonomy at all, ranks on score alone.
-  async match_prototypes({ text = null, embedding = null, object = null, top_k = 5, threshold = 0, evidence = null } = {}) {
+  async match_prototypes({ text = null, embedding = null, object = null, top_k = 5, threshold = 0, evidence = null, embedding_space_id = null } = {}) {
     const queryText = text ?? (object != null ? objectToMatchText(object) : null);
     const withEvidence = evidence ?? (object != null);
     // Evidence can only re-rank what the server returns, so ask for a wider
     // window of candidates by centroid and cut back to top_k after re-ranking.
     const window = withEvidence ? Math.max(top_k * 4, MATCH_EVIDENCE_WINDOW) : top_k;
-    const matches = await this._request('POST', `${this.prototypeApiPrefix}/prototypes/match`, {
-      json: { text: queryText, embedding, topK: window, threshold }
-    }).then(r => r.matches);
+    const json = { text: queryText, embedding, topK: window, threshold };
+    if (embedding_space_id != null) json.embeddingSpaceId = embedding_space_id;
+    const matches = await this._request('POST', `${this.prototypeApiPrefix}/prototypes/match`, { json })
+      .then(r => r.matches);
     if (!withEvidence || !Array.isArray(matches)) return matches;
 
     const objectProps = objectProperties(object);

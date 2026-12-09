@@ -1,14 +1,15 @@
 # KnowShowGo client
 
-> JavaScript and Python SDKs for KnowShowGo, a knowledge graph service where every piece of information is a node with a permanent UUID, a version history that is never overwritten, provenance, an optional embedding, and typed edges. Categories are fuzzy prototypes, claims carry their source and resolve into beliefs, procedures are stored as graphs, and propositions can be evaluated against stored claims and audited. Hosted API: https://api.knowshowgo.com (bearer token for writes, from https://knowshowgo.com/developers). No delete exists; updates are new versions; an unknown answer is returned as unknown.
+> JavaScript and Python SDKs for KnowShowGo, a knowledge graph service where every piece of information is a node with a permanent UUID, a version history that is never overwritten, provenance, an optional embedding, and typed edges. Categories are fuzzy prototypes, claims carry their source and resolve into beliefs, procedures are stored as graphs, and propositions can be evaluated against stored claims and audited. Hosted API: https://api.knowshowgo.com (a bearer token on every call; tokens on https://knowshowgo.com/developers/docs for signed-in accounts, which are by invite today). No delete exists; updates are new versions; an unknown answer is returned as unknown.
 
-Install: `npm install @lehelkovach/knowshowgo-client` (Node 18+) or `pip install knowshowgo-client` (Python 3.8+). Until a registry version exists: `npm install git+https://github.com/lehelkovach/knowshowgo-client.git#dev`.
+Install (neither package is on npm or PyPI yet): `npm install git+https://github.com/lehelkovach/knowshowgo-client.git` (Node 18+) or `pip install "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"` (Python 3.8+).
 
 ## Start here
 
+- [Quick start: an agent with memory over MCP](docs/QUICKSTART-MCP.md): access, a token, one curl, Claude Code and Cursor setup, and five runnable examples (remember, correct, answer on grounds, reuse a procedure, private stays private) with their output.
 - [Using the API: one guide](docs/USING-THE-API.md): what it is from the bottom, identity, the CRUD table for every primitive, recipes per job (agent memory, application records, topic registry, ontology, logic, procedures, verification), a section for AI agents, and what is designed versus how it works today.
 - [What is KnowShowGo?](docs/WHAT-IS-KNOWSHOWGO.md): plain-language introduction, no code.
-- [Installation](docs/INSTALL.md): npm, pip, choosing a server, every constructor setting.
+- [Installation](docs/INSTALL.md): installing from GitHub (JS and Python), the hosted API, every constructor setting.
 - [Getting started](docs/GETTING-STARTED.md): fifteen-minute hands-on tour, JS and Python.
 - [The bare bones](docs/BASICS.md): concept → prototype → ontology → object → version → claim → belief → logic, in code, with verified outputs.
 

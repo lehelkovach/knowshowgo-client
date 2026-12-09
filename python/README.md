@@ -3,10 +3,12 @@
 Python SDK for the KnowShowGo semantic memory engine. Paired with the server
 release of the same `X.Y.Z`.
 
+Not on PyPI yet; install from GitHub:
+
 ```bash
-pip install knowshowgo-client
-# or, straight from a tag:
-pip install "git+https://github.com/lehelkovach/knowshowgo-client.git@v0.2.20-client#subdirectory=python"
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git#subdirectory=python"
+# or, from a tag:
+pip install "git+https://github.com/lehelkovach/knowshowgo-client.git@v0.2.28-client#subdirectory=python"
 ```
 
 ```python

@@ -1,6 +1,6 @@
 {
   "name": "@lehelkovach/knowshowgo-client",
-  "version": "0.2.40",
+  "version": "0.2.76",
   "description": "JavaScript client SDK for the KnowShowGo semantic memory engine (Python SDK ships separately from python/)",
   "type": "module",
   "main": "js/index.js",
@@ -30,8 +30,9 @@
   "author": "Leh Kovach",
   "license": "MIT",
   "devDependencies": {
-    "jest": "^30.5.2",
-    "esbuild": "^0.28.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "esbuild": "^0.28.2",
+    "jest": "^30.5.2"
   },
   "scripts": {
     "test": "node --test js/*.test.mjs",

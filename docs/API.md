@@ -370,8 +370,8 @@ feature; the client exposes the endpoints.
 
 | Method | Signature (JS) |
 |---|---|
-| `generalize_from_exemplar` | `{ ... }` create prototype from an exemplar |
-| `match_prototypes` | `{ text?, embedding?, object?, top_k?, threshold?, evidence? }`. With `object` (`{ label, properties }`) each match carries `typicality` (cosine to the centroid), `evidence` (`matched`, `extra`, `missing`, `overlap`, `isA` lineage from the taxonomy) and `rankScore` (score blended with property overlap, weight `PROPERTY_OVERLAP_WEIGHT` = 0.3), and the list is ordered by it |
+| `generalize_from_exemplar` | `{ text? \| concept_uuid? \| (embedding + embedding_space_id), label?, threshold?, prototype_uuid?, create_if_no_match? }` create or extend a prototype from an exemplar; a client vector generalizes only within its named space (needs a server with prototype embedding spaces) |
+| `match_prototypes` | `{ text?, embedding?, object?, top_k?, threshold?, evidence?, embedding_space_id? }`. With `object` (`{ label, properties }`) each match carries `typicality` (cosine to the centroid), `evidence` (`matched`, `extra`, `missing`, `overlap`, `isA` lineage from the taxonomy) and `rankScore` (score blended with property overlap, weight `PROPERTY_OVERLAP_WEIGHT` = 0.3), and the list is ordered by it `embedding_space_id` scopes the match to one model's space, and a wrong-length vector is refused (needs a server with prototype embedding spaces). |
 | `get_taxonomy` | `{ root? }` TX1 prototype tree (default Thing) |
 | `get_taxonomy_prototype` | `(uuid)` one prototype: centroid, own + inherited properties, exemplars, instances |
 | `get_taxonomy_node` | `(uuid, { history? })` one node: prototypes with typicality, propositions with provenance |

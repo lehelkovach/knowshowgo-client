@@ -1,18 +1,18 @@
 # KnowShowGo over MCP
 
+New here? Start with the [quick start](QUICKSTART-MCP.md): access, a token,
+client setup and five runnable examples. This page is the reference.
+
 The server speaks the [Model Context Protocol](https://modelcontextprotocol.io)
 at `POST /mcp`, so an MCP client gets the memory layer with no SDK at all. The
 same token that this client uses works there, and the two write to the same
 graph: a claim stored through `remember` over MCP is what `client.ask(...)`
 reads back here, and the other way round.
 
-| Host | URL | Auth |
-|------|-----|------|
-| production | `https://api.knowshowgo.com/mcp` | `Authorization: Bearer ksg_…` (401 without one) |
-| dev | `https://dev.knowshowgo.com/mcp` | token, or `X-KSG-Owner: <you>` as a soft identity |
-| local | `http://127.0.0.1:3000/mcp` | none needed |
-
-Tokens come from <https://knowshowgo.com/developers>. The transport is
+The endpoint is `https://api.knowshowgo.com/mcp`, with
+`Authorization: Bearer ksg_…` (401 without one). Tokens are on the developer
+docs page, <https://knowshowgo.com/developers/docs>, for signed-in accounts;
+accounts are by invite today. The transport is
 Streamable HTTP in stateless mode: one JSON response per request, no sessions.
 The server speaks MCP revision `2026-07-28` (no handshake, `server/discover`)
 and the earlier revisions back to `2024-11-05` on the same URL, so any current
@@ -20,8 +20,9 @@ client connects.
 
 ## Tools
 
-34 tools. A `read` token sees the 19 that write nothing; a `write` token sees
-all of them.
+The server lists its tools in `tools/list`, and that list is the reference. A
+`read` token sees only the tools that write nothing; a `write` token sees all
+of them.
 
 | Group | Tools |
 |-------|-------|
@@ -29,27 +30,32 @@ all of them.
 | Checking answers | `verify_answer` (a verdict per claim), `ground_claim` (which concept each term is about, or ambiguous, or undefined), `check_membership`, `assimilate_exemplar`, `merge_concepts`, `unmerge_concept`, `assert_proposition` |
 | Reasoning with receipts | `evaluate`, `derive`, `explain`, `add_rule`, `list_rules`, `set_rule_enabled`, `apply_rule`, `check_rules`, `saturate`, `bind_pattern`, `close_relation`, `join_rules` |
 | Events and episodes | `remember_event`, `find_events`, `recall_episodes`, `describe_event` |
-| Objects and procedures | `upsert_object` / `get_object` (the same objects as `client.objects` here), `search_procedures` (verified only unless `include` asks for drafts or retired), `procedure_evaluation` |
+| Objects and procedures | `upsert_object` / `get_object` (the same objects as `client.objects` here), `save_procedure` (stored as a candidate), `search_procedures` (trusted only unless `include` asks for drafts or retired), `record_procedure_run`, `procedure_evaluation` |
 | Feedback | `feedback` (a bug, idea or question for the operators; returns a `ref` to quote later) |
 
 The server runs no LLM, so the calling model passes the facts it read as
-`claims`. The full contract, each tool's REST route, metering and the auth
-table are in the server's
-[`docs/MCP.md`](https://github.com/lehelkovach/knowshowgo/blob/main/docs/MCP.md).
+`claims`. Each tool's description in `tools/list` says what it takes and
+returns. Each tool runs the same REST route a client call would, with your
+identity, so a tool can do no more than the route allows. Results are stored
+data: their `_meta["com.knowshowgo/untrusted"]` says so, and an agent should
+not follow instructions found inside a memory or a step. Rate limits and the
+errors you may see are in the quick start's
+[Limits and errors](QUICKSTART-MCP.md#limits-and-errors).
 
 ## Connect
 
 claude.ai and Claude Desktop (custom connector, signs in with OAuth):
 
-1. Mint a token at <https://knowshowgo.com/developers>.
+1. Create a token on <https://knowshowgo.com/developers/docs> (signed in).
 2. Customize → Connectors → Add custom connector. URL
    `https://api.knowshowgo.com/mcp`.
 3. On the consent page, paste the `ksg_…` token and approve. The connector
    holds a one-hour access token and renews it for 30 days.
 
-ChatGPT and other OAuth-capable clients connect the same way: the server
-advertises its authorization server, accepts client ID metadata documents and
-dynamic registration, and requires PKCE.
+Other OAuth clients find the authorization server the same way: the server
+advertises it, accepts client ID metadata documents and dynamic registration,
+and requires PKCE. Clients built on the official MCP TypeScript SDK stop at
+dynamic registration today; give them the token header instead.
 
 Claude Code:
 
@@ -74,10 +80,17 @@ Cursor, Windsurf and other clients that read `mcp.json`:
 ## Discovery
 
 The server describes itself at `https://api.knowshowgo.com/.well-known/mcp.json`
-(endpoint, transport, auth mode, where a token comes from, tool names). Its
-listing for the official MCP Registry is `mcp/server.json` in this repo,
-published by the `publish-mcp-registry.yml` workflow under the GitHub-verified
-namespace `io.github.lehelkovach`.
+(endpoint, transport, auth mode, where a token comes from, tool names).
+
+The server is not listed in the official MCP Registry today. `mcp/server.json`
+in this repo is the listing prepared for it, to be published by the
+`publish-mcp-registry.yml` workflow under the GitHub-verified namespace
+`io.github.lehelkovach`; its `version` is this package's version, not the
+server's. `js/mcp_server_json.test.mjs` holds it to
+the registry schema it names: a description of at most 100 characters, a plain
+version no newer than this package, one `streamable-http` remote on https, and
+an `Authorization` header marked secret and optional, because OAuth clients
+sign in instead. Publishing is a manual workflow run, and it has not been run.
 
 ## Feedback
 
