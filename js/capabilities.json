@@ -1218,8 +1218,8 @@
       "id": "admin-ops",
       "title": "Admin and ops",
       "audience": "admin",
-      "since": "0.2.27; 0.2.66 (KSG-RESCOPE1 rescope)",
-      "summary": "Access-gate counters, graph stats, usage, search-miss ledger and lookup drain; making named public, ownerless records private to one owner (`POST /admin/rescope`, dry run by default).",
+      "since": "0.2.27; 0.2.66 (KSG-RESCOPE1 rescope); unreleased (DB-HEALTH1 db-health)",
+      "summary": "Access-gate counters, graph stats, usage, search-miss ledger and lookup drain; making named public, ownerless records private to one owner (`POST /admin/rescope`, dry run by default); the on-box collector's database health snapshot (`GET /ops/db-health`: size and growth, junk counts, slow-query shapes, indexes, backups).",
       "whenToUse": "Operators with the admin secret; not for agents.",
       "routes": [
         "GET /admin/access-gate",
@@ -1227,6 +1227,7 @@
         "POST /admin/rescope",
         "GET /admin/usage",
         "POST /concepts/lookup/drain-misses",
+        "GET /ops/db-health",
         "GET /ops/search-misses",
         "POST /ops/search-misses/resolve"
       ],
@@ -1240,7 +1241,8 @@
       },
       "noClient": {
         "POST /admin/rescope": "admin (rewrites scope; the admin token and a quoted order)",
-        "POST /concepts/lookup/drain-misses": "admin"
+        "POST /concepts/lookup/drain-misses": "admin",
+        "GET /ops/db-health": "admin (read by an operator or a scheduled agent holding the admin token)"
       }
     },
     {
@@ -1503,6 +1505,40 @@
         "ground"
       ],
       "whenToUse": "Ground a token by `ground({ method: 'centroid', term })`: the top candidates among readable prototypes (definition + running centroid) and concepts, each with its similarity, and the margin between the first two. Below the threshold (`margin`, else `KSG_CENTROID_MARGIN`, else 0.05) the answer is `ambiguous`: ask the person or learn the word; never pick silently. With a score floor (`floor`, else `KSG_CENTROID_FLOOR`; none by default, it is embedder-specific: E1 chose 0.345 for text-embedding-3-small) a top-1 below it is `none`: no concept fits. Per E1, ground the sentence (put it in `term`) against `targets: 'prototypes'`. `items: [{ term, expect? }]` runs a labelled list (top-k, margins, rank of the expected answer) for threshold experiments. Read-only."
+    },
+    {
+      "id": "text-search-embedless",
+      "title": "Text search without an embedder (KSG-SEARCH-TEXT1)",
+      "since": "Unreleased (KSG-EMBEDLESS1)",
+      "capability": "knowledge-search",
+      "client": [
+        "search_knowledge",
+        "search_concepts"
+      ],
+      "whenToUse": "Nothing to change in the call. When the embedder is down (`/health` `embeddings` says so) concept search ranks by words: each hit is scored 0..1 on the query words it contains (name above summary; exact name 1), carries `mode: \"text\"`, and the response says `search.mode: \"text\"`. Unrelated words return nothing; another owner's private concepts never appear. Text-mode hits are floored by `textSimilarityThreshold` (else `KSG_TEXT_SEARCH_FLOOR`, else 0.3), not by the cosine `similarityThreshold`. Treat a text hit as a lexical match, not a semantic one. Writes (objects, propositions) land without a vector and are re-embedded later."
+    },
+    {
+      "id": "local-embedder",
+      "title": "A local embedder; vectors carry their model (LOCAL-EMBED1)",
+      "since": "Unreleased (LOCAL-EMBED1)",
+      "capability": "knowledge-search",
+      "client": [
+        "search_knowledge",
+        "search_concepts"
+      ],
+      "whenToUse": "Nothing to change in the call. With no paid key the server embeds with a local all-MiniLM-L6-v2 (384-d, int8 ONNX, in-process, $0 per call), and a paid provider that fails hands over to it with no config change (`/health` `embeddings.active`, `degraded`, `coverage`). Every stored vector is stamped with its model (`embeddingModel`, `embeddingDim`); a local query compares only local vectors, and items with none are found by text (`mode: \"text\"`, floored by `textSimilarityThreshold`). MiniLM cosines run lower than OpenAI's (a close paraphrase ~0.68), so a 0.55 `similarityThreshold` drops weaker semantic matches."
+    },
+    {
+      "id": "search-mixed-models",
+      "title": "Search reaches items of every embedding model (KSG-SEARCH-MIXED1)",
+      "since": "Unreleased (KSG-SEARCH-MIXED1)",
+      "capability": "knowledge-search",
+      "client": [
+        "search_knowledge",
+        "search_concepts",
+        "search_procedures"
+      ],
+      "whenToUse": "Nothing to change in the call. A store can hold vectors from several embedding models (a paid provider, the local model it fails over to) and items with no vector. Whatever model embeds the query, items it has no comparable vector for are found by their words and come back beside the vector hits with `mode: \"text\"` (floored by `textSimilarityThreshold`, not by the cosine `similarityThreshold`); an item never appears twice. Treat a `mode: \"text\"` hit as a lexical match, not a semantic one: its score is not on the cosine scale. `semantic/recall` marks such a seed `mode: \"text\"` and `path[0].via: \"text\"`. Another owner's private items never appear."
     },
     {
       "id": "cm1-where",
