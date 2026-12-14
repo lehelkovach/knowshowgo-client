@@ -9,6 +9,7 @@ import os
 import re
 import time
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 import requests
 from typing import Dict, Any, List, Optional, Union
 import json
@@ -2853,6 +2854,146 @@ class KnowShowGoClient:
         if language is not None:
             data["language"] = language
         return self._request("POST", f"{self.topic_api_prefix}/topics/resolve-tag", json=data)
+
+    # ===== Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased) =====
+
+    def put_topic_list_entry(
+        self,
+        list_type_key: str,
+        topic_uuid: Optional[str] = None,
+        topic: Optional[str] = None,
+        visibility: Optional[str] = None,
+        title: Optional[str] = None,
+        notes: Optional[str] = None,
+        weight: Optional[float] = None,
+        user_profile_uuid: Optional[str] = None,
+        proposed: bool = False,
+        provenance: Optional[Dict[str, Any]] = None,
+        app_id: Optional[str] = None,
+        context: Any = None,
+    ) -> Dict[str, Any]:
+        """Add or update your entry for one topic on one list.
+
+        The list is ``interest``, ``have``, ``want``, ``can_do`` or a custom
+        type. Name the topic by ``topic_uuid`` or by ``topic`` (a phrase the
+        server resolves to one topic, so a second spelling updates the same
+        entry; 409 ``ambiguous_topic`` with ``candidates`` when it names two).
+        ``visibility`` is ``public`` (default) or ``private``; a sensitive
+        topic is always private (409 ``sensitive_topic`` on public). An agent
+        or import suggesting an entry passes ``proposed=True`` with
+        ``provenance={"source": ...}``: it stays private and off the list until
+        accepted. Returns ``{ ok, created, entry }``.
+        """
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        if not topic_uuid and not topic:
+            raise ValueError("topic_uuid or topic is required")
+        body = _without_nulls({
+            "topicUuid": topic_uuid,
+            "topic": topic,
+            "visibility": visibility,
+            "title": title,
+            "notes": notes,
+            "weight": weight,
+            "userProfileUuid": user_profile_uuid,
+            "proposed": True if proposed is True else None,
+            "provenance": provenance,
+            "appId": app_id,
+            "contextJson": context,
+        })
+        return self._request("PUT", f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries", json=body)
+
+    def list_topic_lists(self) -> Dict[str, Any]:
+        """Your list types with ``count`` (active) and ``proposed`` (waiting for you)."""
+        return self._request("GET", f"{self.topic_api_prefix}/me/topic-lists")
+
+    def list_topic_list_entries(self, list_type_key: str, status: Optional[str] = None) -> Dict[str, Any]:
+        """Your entries on one list; ``status`` is active (default), proposed, removed or all."""
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        return self._request(
+            "GET",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries",
+            params=_without_nulls({"status": status}),
+        )
+
+    def accept_topic_list_entry(self, list_type_key: str, entry_uuid: str, visibility: Optional[str] = None) -> Dict[str, Any]:
+        """Take a proposed entry onto your list; it keeps the provenance it was proposed with."""
+        if not list_type_key or not entry_uuid:
+            raise ValueError("list_type_key and entry_uuid are required")
+        return self._request(
+            "POST",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries/{quote(entry_uuid, safe='')}/accept",
+            json=_without_nulls({"visibility": visibility}),
+        )
+
+    def remove_topic_list_entry(self, list_type_key: str, entry_uuid: str, reason: Optional[str] = None) -> Dict[str, Any]:
+        """Take an entry off your list; the record is kept (``status: removed``), never deleted."""
+        if not list_type_key or not entry_uuid:
+            raise ValueError("list_type_key and entry_uuid are required")
+        return self._request(
+            "POST",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries/{quote(entry_uuid, safe='')}/remove",
+            json=_without_nulls({"reason": reason}),
+        )
+
+    def list_topic_list_types(self) -> Dict[str, Any]:
+        """The built-in list types, public custom ones and your own."""
+        return self._request("GET", f"{self.topic_api_prefix}/topic-list-types")
+
+    def create_topic_list_type(
+        self,
+        list_type_key: str,
+        label: Optional[str] = None,
+        description: Optional[str] = None,
+        app_hint: Optional[str] = None,
+        visibility: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Your own list type; built-in keys are 409."""
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        body = _without_nulls({
+            "listTypeKey": list_type_key,
+            "label": label,
+            "description": description,
+            "appHint": app_hint,
+            "visibility": visibility,
+        })
+        return self._request("POST", f"{self.topic_api_prefix}/topic-list-types", json=body)
+
+    def search_graph(
+        self,
+        query: Optional[str] = None,
+        topic_uuids: Optional[List[str]] = None,
+        mode: Optional[str] = None,
+        types: Optional[List[str]] = None,
+        list_type_keys: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Topics by phrase, and people by the topics on their public lists.
+
+        A person appears only through a public profile their entry names, never
+        by account id; private, proposed, removed and sensitive-topic entries
+        never count. ``mode="all"`` keeps people who listed every topic in
+        ``topic_uuids``. Returns ``{ ok, query, mode, users, topics }``.
+        """
+        if not query and not topic_uuids:
+            raise ValueError("query or topic_uuids is required")
+        body = _without_nulls({
+            "query": query,
+            "topicUuids": topic_uuids,
+            "mode": mode,
+            "types": types,
+            "listTypeKeys": list_type_keys,
+            "limit": limit,
+        })
+        return self._request("POST", f"{self.topic_api_prefix}/search/graph", json=body)
+
+    def get_profile_topic_lists(self, user_profile_uuid: str) -> Dict[str, Any]:
+        """A person's shareable card: the public entries that point at this public profile, grouped by list."""
+        if not user_profile_uuid:
+            raise ValueError("user_profile_uuid is required")
+        return self._request("GET", f"{self.topic_api_prefix}/profiles/{quote(user_profile_uuid, safe='')}/topic-lists")
 
     # ===== Object Categories (v0.2.2) =====
 
