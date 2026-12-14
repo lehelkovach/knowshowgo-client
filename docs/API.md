@@ -262,7 +262,7 @@ Canonical subjects addressed by phrase tags.
 
 ---
 
-## Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased)
+## Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1, FLOCK-PROFILE1; KSG unreleased)
 
 A person's lists of topics: `interest`, `have`, `want`, `can_do`, or a custom
 type. One entry per list and topic uuid. Entries are the owner's own records;
@@ -281,6 +281,8 @@ under `/me` need an owner (a token or `owner_user_id`).
 | `create_topic_list_type` | `{ list_type_key, label?, description?, app_hint?, visibility? }` → `POST /topic-list-types` (built-in keys 409) |
 | `search_graph` | `{ query? \| topic_uuids?, mode?, types?, list_type_keys?, limit? }` → `POST /search/graph`: topics by phrase; people by the topics on their public lists, through a public profile their entry names (`userProfileUuid`, `displayName`), never by account id |
 | `get_profile_topic_lists` | `(userProfileUuid)` → `GET /profiles/:userProfileUuid/topic-lists`: the shareable card, `{ profile, count, lists: [{ listTypeKey, label, entries: [{ topicUuid, topicLabel, title, notes }] }] }`; 404 for a private, hidden or missing profile |
+| `get_my_profile` | `()` → `GET /me/profile`: your own public profile `{ profile: { userProfileUuid, displayName, biography, username } }`; 404 `profile_not_found` until you make one |
+| `put_my_profile` | `{ display_name?, biography? }` → `PUT /me/profile`: make your profile (201; `display_name`, 1-100 characters, required) or edit it (200). One per owner; the uuid never changes, so a shared link keeps working; an edit is a new claim and the old name stays in the history; entries that name no profile show on it |
 
 ## Objects & object categories
 

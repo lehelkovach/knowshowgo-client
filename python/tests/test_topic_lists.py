@@ -96,6 +96,18 @@ class TestTopicLists(unittest.TestCase):
         client.get_profile_topic_lists(U(6))
         self.assertEqual(last_call(client)[:2], ("GET", f"{BASE}/api2.0/profiles/{U(6)}/topic-lists"))
 
+    def test_my_profile(self):
+        reply = {"ok": True, "created": True, "profile": {"userProfileUuid": U(9), "displayName": "Avery"}}
+        client = make_client(reply)
+        self.assertEqual(client.get_my_profile(), reply)
+        self.assertEqual(last_call(client)[:2], ("GET", f"{BASE}/api2.0/me/profile"))
+        client.put_my_profile(display_name="Avery", biography="Tide pools")
+        method, url, kwargs = last_call(client)
+        self.assertEqual((method, url), ("PUT", f"{BASE}/api2.0/me/profile"))
+        self.assertEqual(kwargs["json"], {"displayName": "Avery", "biography": "Tide pools"})
+        client.put_my_profile(biography="Only the bio changes")
+        self.assertEqual(last_call(client)[2]["json"], {"biography": "Only the bio changes"})
+
 
 if __name__ == "__main__":
     unittest.main()

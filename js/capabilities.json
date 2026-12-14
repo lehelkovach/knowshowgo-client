@@ -495,9 +495,9 @@
       "id": "topic-lists",
       "title": "Typed topic lists and people search",
       "audience": "agent",
-      "since": "unreleased (FLOCK-LISTS1, FLOCK-CARD1)",
-      "summary": "An owner's lists of topics (interest, have, want, can_do, or a custom type): one entry per topic uuid, public or private, proposed by an agent until the owner accepts it, removed without being deleted. Sensitive topics stay private. A profile's card shows the public entries that point at it. A search finds topics by phrase and people by the topics on their public lists.",
-      "whenToUse": "Record what a person is interested in, has, wants or can do as topic uuids (`put_topic_list_entry`; a phrase resolves to one topic). An agent proposes (`proposed: true` with provenance) and the person accepts (`accept_topic_list_entry`). Show a person's shareable card with `get_profile_topic_lists`; find people who listed a topic with `search_graph`.",
+      "since": "unreleased (FLOCK-LISTS1, FLOCK-CARD1, FLOCK-PROFILE1)",
+      "summary": "An owner's lists of topics (interest, have, want, can_do, or a custom type): one entry per topic uuid, public or private, proposed by an agent until the owner accepts it, removed without being deleted. Sensitive topics stay private. A person makes their own public profile with `PUT /me/profile` (one per owner, the same uuid for life); a profile's card shows the owner's public entries, those that point at it and those that name no profile. A search finds topics by phrase and people by the topics on their public lists.",
+      "whenToUse": "Record what a person is interested in, has, wants or can do as topic uuids (`put_topic_list_entry`; a phrase resolves to one topic). An agent proposes (`proposed: true` with provenance) and the person accepts (`accept_topic_list_entry`). Make or edit a person's own profile with `put_my_profile` (`get_my_profile` reads it), then show their shareable card with `get_profile_topic_lists`; find people who listed a topic with `search_graph`.",
       "routes": [
         "PUT /me/topic-lists/:listTypeKey/entries",
         "GET /me/topic-lists",
@@ -506,6 +506,8 @@
         "POST /me/topic-lists/:listTypeKey/entries/:entryUuid/remove",
         "GET /topic-list-types",
         "POST /topic-list-types",
+        "GET /me/profile",
+        "PUT /me/profile",
         "GET /profiles/:userProfileUuid/topic-lists",
         "POST /search/graph"
       ],
@@ -517,6 +519,8 @@
         "remove_topic_list_entry",
         "list_topic_list_types",
         "create_topic_list_type",
+        "get_my_profile",
+        "put_my_profile",
         "get_profile_topic_lists",
         "search_graph"
       ],
@@ -547,6 +551,12 @@
         ],
         "get_profile_topic_lists": [
           "GET /profiles/:userProfileUuid/topic-lists"
+        ],
+        "get_my_profile": [
+          "GET /me/profile"
+        ],
+        "put_my_profile": [
+          "PUT /me/profile"
         ]
       }
     },

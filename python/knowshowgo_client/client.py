@@ -2995,6 +2995,30 @@ class KnowShowGoClient:
             raise ValueError("user_profile_uuid is required")
         return self._request("GET", f"{self.topic_api_prefix}/profiles/{quote(user_profile_uuid, safe='')}/topic-lists")
 
+    def get_my_profile(self) -> Dict[str, Any]:
+        """The caller's own public profile (the one their shareable card shows).
+
+        Returns ``{ ok, profile }``; a 404 ``profile_not_found`` until
+        :meth:`put_my_profile` makes one.
+        """
+        return self._request("GET", f"{self.topic_api_prefix}/me/profile")
+
+    def put_my_profile(
+        self,
+        display_name: Optional[str] = None,
+        biography: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Make the caller's public profile, or edit it.
+
+        One per owner and the uuid never changes, so a shared link keeps working;
+        an edit is a new claim, the earlier name stays in the history.
+        ``display_name`` (1-100 characters) is required to make one; ``biography``
+        (up to 500) is optional, and an edit keeps whatever it does not mention.
+        Returns ``{ ok, created, profile }``.
+        """
+        body = _without_nulls({"displayName": display_name, "biography": biography})
+        return self._request("PUT", f"{self.topic_api_prefix}/me/profile", json=body)
+
     # ===== Object Categories (v0.2.2) =====
 
     def create_object_category(

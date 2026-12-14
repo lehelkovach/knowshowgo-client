@@ -2770,6 +2770,28 @@ export class KnowShowGoClient {
     return this._request('GET', `${this.topicApiPrefix}/profiles/${encodeURIComponent(user_profile_uuid)}/topic-lists`);
   }
 
+  /**
+   * The caller's own public profile (the one their shareable card shows).
+   * Resolves to `{ ok, profile: { userProfileUuid, displayName, biography,
+   * username } }`; a 404 `profile_not_found` until `put_my_profile` makes one.
+   */
+  get_my_profile() {
+    return this._request('GET', `${this.topicApiPrefix}/me/profile`);
+  }
+
+  /**
+   * Make the caller's public profile, or edit it. One per owner and the uuid
+   * never changes, so a shared link keeps working; an edit is a new claim, the
+   * earlier name stays in the history. `display_name` (1-100 characters) is
+   * required to make one; `biography` (up to 500) is optional, and an edit
+   * keeps whatever it does not mention. Resolves to `{ ok, created, profile }`.
+   */
+  put_my_profile({ display_name, biography } = {}) {
+    return this._request('PUT', `${this.topicApiPrefix}/me/profile`, {
+      json: withoutNulls({ displayName: display_name, biography })
+    });
+  }
+
   // ===== Object Categories (v0.2.2) =====
   create_object_category({
     name,
