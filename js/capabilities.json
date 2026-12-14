@@ -31,14 +31,15 @@
       "id": "auth-tokens",
       "title": "Owner tokens (KT1)",
       "audience": "agent",
-      "since": "0.2.8 (tokens); 0.2.55 (gate, log-only); 0.2.56 (gate enforces)",
-      "summary": "Issue, list and revoke per-owner API tokens. With the access gate on, every other /api* call needs one.",
+      "since": "0.2.8 (tokens); 0.2.55 (gate, log-only); 0.2.56 (gate enforces); unreleased (S5 beta sign-up)",
+      "summary": "Issue, list and revoke per-owner API tokens. With the access gate on, every other /api* call needs one. S5: with `KSG_BETA_SIGNUP=open`, `POST /beta/signup` gives a stranger a first token: an email gets one write token for a fresh `beta-…` owner on the beta budget tier (signed into the token; a token minted from it stays beta), shown once.",
       "whenToUse": "Give each owner (user) their own token and send it on every call (`set_auth_token` per client, `for_owner({ auth_token })` per owner, or `auth_token` per call). A 401 means no or a revoked token: get a new one; never retry anonymously.",
       "tokenNote": "The gate lets these through (`open`); the handler itself needs the admin secret (`x-ksg-admin`) or the owner’s own bearer token, so a token is issued by an operator or minted from an existing one.",
       "routes": [
         "GET /auth/tokens",
         "POST /auth/tokens",
-        "POST /auth/tokens/:jti/revoke"
+        "POST /auth/tokens/:jti/revoke",
+        "POST /beta/signup"
       ],
       "client": [
         "set_auth_token",
@@ -57,6 +58,9 @@
         "revoke_api_token": [
           "POST /auth/tokens/:jti/revoke"
         ]
+      },
+      "noClient": {
+        "POST /beta/signup": "a person signs up once, by curl or on the OAuth connect page; the SDKs start from the token it returns"
       }
     },
     {
@@ -488,6 +492,65 @@
       }
     },
     {
+      "id": "topic-lists",
+      "title": "Typed topic lists and people search",
+      "audience": "agent",
+      "since": "unreleased (FLOCK-LISTS1, FLOCK-CARD1)",
+      "summary": "An owner's lists of topics (interest, have, want, can_do, or a custom type): one entry per topic uuid, public or private, proposed by an agent until the owner accepts it, removed without being deleted. Sensitive topics stay private. A profile's card shows the public entries that point at it. A search finds topics by phrase and people by the topics on their public lists.",
+      "whenToUse": "Record what a person is interested in, has, wants or can do as topic uuids (`put_topic_list_entry`; a phrase resolves to one topic). An agent proposes (`proposed: true` with provenance) and the person accepts (`accept_topic_list_entry`). Show a person's shareable card with `get_profile_topic_lists`; find people who listed a topic with `search_graph`.",
+      "routes": [
+        "PUT /me/topic-lists/:listTypeKey/entries",
+        "GET /me/topic-lists",
+        "GET /me/topic-lists/:listTypeKey/entries",
+        "POST /me/topic-lists/:listTypeKey/entries/:entryUuid/accept",
+        "POST /me/topic-lists/:listTypeKey/entries/:entryUuid/remove",
+        "GET /topic-list-types",
+        "POST /topic-list-types",
+        "GET /profiles/:userProfileUuid/topic-lists",
+        "POST /search/graph"
+      ],
+      "client": [
+        "put_topic_list_entry",
+        "list_topic_lists",
+        "list_topic_list_entries",
+        "accept_topic_list_entry",
+        "remove_topic_list_entry",
+        "list_topic_list_types",
+        "create_topic_list_type",
+        "get_profile_topic_lists",
+        "search_graph"
+      ],
+      "clientRoutes": {
+        "put_topic_list_entry": [
+          "PUT /me/topic-lists/:listTypeKey/entries"
+        ],
+        "list_topic_lists": [
+          "GET /me/topic-lists"
+        ],
+        "list_topic_list_entries": [
+          "GET /me/topic-lists/:listTypeKey/entries"
+        ],
+        "accept_topic_list_entry": [
+          "POST /me/topic-lists/:listTypeKey/entries/:entryUuid/accept"
+        ],
+        "remove_topic_list_entry": [
+          "POST /me/topic-lists/:listTypeKey/entries/:entryUuid/remove"
+        ],
+        "list_topic_list_types": [
+          "GET /topic-list-types"
+        ],
+        "create_topic_list_type": [
+          "POST /topic-list-types"
+        ],
+        "search_graph": [
+          "POST /search/graph"
+        ],
+        "get_profile_topic_lists": [
+          "GET /profiles/:userProfileUuid/topic-lists"
+        ]
+      }
+    },
+    {
       "id": "knowledge-search",
       "title": "Knowledge search (KL2 vectors, CM1 where), query, grounding",
       "audience": "agent",
@@ -598,12 +661,13 @@
       "id": "logic",
       "title": "Logic over the graph",
       "audience": "agent",
-      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe)",
+      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare)",
       "summary": "Pattern binding, transitive closure, relational joins, rules with derivations you can read back.",
-      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why.",
+      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value.",
       "routes": [
         "POST /logic-ir/bind",
         "POST /logic-ir/closure",
+        "POST /logic-ir/compare",
         "GET /logic-ir/derivations",
         "GET /logic-ir/derivations/:uuid",
         "GET /logic-ir/derivations/:uuid/tree",
@@ -691,6 +755,9 @@
         "get_syllogism": [
           "GET /logic/syllogisms/:uuid"
         ]
+      },
+      "noClient": {
+        "POST /logic-ir/compare": "KSG-TYPED1: MCP compare_fact and REST for now; the SDK method ships with the paired knowshowgo-client release"
       }
     },
     {
@@ -1223,11 +1290,12 @@
       "id": "admin-ops",
       "title": "Admin and ops",
       "audience": "admin",
-      "since": "0.2.27; 0.2.66 (KSG-RESCOPE1 rescope); unreleased (DB-HEALTH1 db-health)",
-      "summary": "Access-gate counters, graph stats, usage, search-miss ledger and lookup drain; making named public, ownerless records private to one owner (`POST /admin/rescope`, dry run by default); the on-box collector's database health snapshot (`GET /ops/db-health`: size and growth, junk counts, slow-query shapes, indexes, backups).",
+      "since": "0.2.27; 0.2.66 (KSG-RESCOPE1 rescope); unreleased (DB-HEALTH1 db-health); unreleased (S5 beta-signups)",
+      "summary": "Access-gate counters, graph stats, usage, search-miss ledger and lookup drain; making named public, ownerless records private to one owner (`POST /admin/rescope`, dry run by default); the on-box collector's database health snapshot (`GET /ops/db-health`: size and growth, junk counts, slow-query shapes, indexes, backups); the developer beta sign-ups with their emails (`GET /admin/beta-signups`).",
       "whenToUse": "Operators with the admin secret; not for agents.",
       "routes": [
         "GET /admin/access-gate",
+        "GET /admin/beta-signups",
         "GET /admin/graph-stats",
         "POST /admin/rescope",
         "GET /admin/usage",
@@ -1247,7 +1315,8 @@
       "noClient": {
         "POST /admin/rescope": "admin (rewrites scope; the admin token and a quoted order)",
         "POST /concepts/lookup/drain-misses": "admin",
-        "GET /ops/db-health": "admin (read by an operator or a scheduled agent holding the admin token)"
+        "GET /ops/db-health": "admin (read by an operator or a scheduled agent holding the admin token)",
+        "GET /admin/beta-signups": "admin (emails; the operator only)"
       }
     },
     {

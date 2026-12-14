@@ -262,6 +262,26 @@ Canonical subjects addressed by phrase tags.
 
 ---
 
+## Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased)
+
+A person's lists of topics: `interest`, `have`, `want`, `can_do`, or a custom
+type. One entry per list and topic uuid. Entries are the owner's own records;
+`public` ones show on the owner's card and in people search. A sensitive topic
+(health, recovery, religion, politics, sexuality) is always private. Calls
+under `/me` need an owner (a token or `owner_user_id`).
+
+| Method | Signature (JS) |
+|---|---|
+| `put_topic_list_entry` | `(listTypeKey, { topic_uuid? \| topic?, visibility?, title?, notes?, weight?, user_profile_uuid?, proposed?, provenance?, app_id?, context? })` → `PUT /me/topic-lists/:listTypeKey/entries`: `topic` is a phrase resolved to one topic (409 `ambiguous_topic` with `candidates`); 201 made, 200 `created: false`; 409 `sensitive_topic` on a public sensitive entry; `proposed: true` needs `provenance.source` and stays private until accepted |
+| `list_topic_lists` | `()` → `GET /me/topic-lists`: your list types with `count` and `proposed` |
+| `list_topic_list_entries` | `(listTypeKey, { status? })` → `GET /me/topic-lists/:listTypeKey/entries`; `status` active (default), proposed, removed, all |
+| `accept_topic_list_entry` | `(listTypeKey, entryUuid, { visibility? })` → `POST …/entries/:entryUuid/accept`: a proposed entry onto your list, provenance kept |
+| `remove_topic_list_entry` | `(listTypeKey, entryUuid, { reason? })` → `POST …/entries/:entryUuid/remove`: off the list, record kept (`status: removed`) |
+| `list_topic_list_types` | `()` → `GET /topic-list-types`: built-in, public custom and your own |
+| `create_topic_list_type` | `{ list_type_key, label?, description?, app_hint?, visibility? }` → `POST /topic-list-types` (built-in keys 409) |
+| `search_graph` | `{ query? \| topic_uuids?, mode?, types?, list_type_keys?, limit? }` → `POST /search/graph`: topics by phrase; people by the topics on their public lists, through a public profile their entry names (`userProfileUuid`, `displayName`), never by account id |
+| `get_profile_topic_lists` | `(userProfileUuid)` → `GET /profiles/:userProfileUuid/topic-lists`: the shareable card, `{ profile, count, lists: [{ listTypeKey, label, entries: [{ topicUuid, topicLabel, title, notes }] }] }`; 404 for a private, hidden or missing profile |
+
 ## Objects & object categories
 
 Schema-typed objects (instances) and their category prototypes.

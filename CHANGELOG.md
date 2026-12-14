@@ -6,6 +6,10 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+- **FLOCK-LISTS1 + FLOCK-CARD1: typed topic lists, people search and the profile card** (paired with KSG's unreleased `/me/topic-lists`, `/topic-list-types`, `/search/graph` and `/profiles/:uuid/topic-lists`; capability `topic-lists`).
+  - **JS (npm) and Python (PyPI):** `put_topic_list_entry`, `list_topic_lists`, `list_topic_list_entries`, `accept_topic_list_entry`, `remove_topic_list_entry`, `list_topic_list_types`, `create_topic_list_type`, `search_graph`, `get_profile_topic_lists`. An entry names a topic by uuid or by a phrase the server resolves to one topic; sensitive topics stay private; an agent's suggestion (`proposed: true` with `provenance`) waits for the person to accept it; removing keeps the record. Tests: `js/topic_lists.test.mjs` (3), `python/tests/test_topic_lists.py` (3).
+  - **`js/capabilities.json` synced from KSG `dev`**: the `topic-lists` capability, the S5 `POST /beta/signup` route (no client method, by design) and `POST /logic-ir/compare` (no client method yet). README capability table and `docs/API.md` updated.
+
 - **PROC-COPY1: `copy_procedure`, your own private copy of a shared procedure** (paired with KSG's unreleased `POST /api2.0/procedures/:uuid/copy`).
   - **JS (npm):** `copy_procedure(procedure_uuid, { version, version_uuid, title })` → `{ ok, id, procedure_uuid, created, procedure, copiedFrom }`. The copy starts as your `candidate`; `copiedFrom` names the source `{ procedureId, versionUuid, version, title, state, copiedAt }`; record runs on the copy's id. `created: false` when you already copied that version; another owner's private procedure is a 404; no owner is a 401. Test: `js/server_parity.test.mjs` (1 new).
   - **Python (PyPI):** `copy_procedure(procedure_uuid, version=None, version_uuid=None, title=None)`, the same. Test: `python/tests/test_server_parity.py` (1 new).

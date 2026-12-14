@@ -2671,6 +2671,105 @@ export class KnowShowGoClient {
     });
   }
 
+  // ===== Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased) =====
+  /**
+   * Add or update your entry for one topic on one list: `interest`, `have`,
+   * `want`, `can_do`, or a custom type (`create_topic_list_type`). Name the
+   * topic by `topic_uuid`, or by `topic` (a phrase the server resolves to one
+   * topic, so a second spelling updates the same entry; 409
+   * `ambiguous_topic` with `candidates` when it names two). One entry per
+   * list and topic: 201 `created: true`, then 200 `created: false`.
+   * `visibility` is `public` (default: on your card and in people search) or
+   * `private`. A sensitive topic (health, recovery, religion, politics,
+   * sexuality) is always private; asking for public is 409 `sensitive_topic`.
+   * An agent or import suggesting an entry sends `proposed: true` with
+   * `provenance: { source, claimUuid?, file?, reason? }`: it stays private and
+   * off the list until the person accepts it. Resolves to
+   * `{ ok, created, entry }`. Needs an owner (token or `owner_user_id`).
+   */
+  put_topic_list_entry(list_type_key, { topic_uuid, topic, visibility, title, notes, weight, user_profile_uuid, proposed, provenance, app_id, context } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    if (!topic_uuid && !topic) throw new Error('topic_uuid or topic is required');
+    const json = withoutNulls({ topicUuid: topic_uuid, topic, visibility, title, notes, weight, userProfileUuid: user_profile_uuid, proposed: proposed === true ? true : null, provenance, appId: app_id, contextJson: context });
+    return this._request('PUT', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries`, { json });
+  }
+
+  /** Your list types with `count` (active entries) and `proposed` (waiting for you). Resolves to `{ ok, lists }`. */
+  list_topic_lists() {
+    return this._request('GET', `${this.topicApiPrefix}/me/topic-lists`);
+  }
+
+  /**
+   * Your entries on one list, newest first. `status`: `active` (default),
+   * `proposed` (suggestions waiting for you), `removed`, or `all`.
+   * Resolves to `{ ok, count, entries }`.
+   */
+  list_topic_list_entries(list_type_key, { status } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    return this._request('GET', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries`, { params: withoutNulls({ status }) });
+  }
+
+  /**
+   * Take a proposed entry onto your list. `visibility` defaults to what was
+   * proposed (public unless said otherwise); a sensitive topic stays private.
+   * The entry keeps the provenance it was proposed with. Resolves to
+   * `{ ok, accepted, entry }`; another owner's entry is a 404.
+   */
+  accept_topic_list_entry(list_type_key, entry_uuid, { visibility } = {}) {
+    if (!list_type_key || !entry_uuid) throw new Error('list_type_key and entry_uuid are required');
+    return this._request('POST', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries/${encodeURIComponent(entry_uuid)}/accept`, { json: withoutNulls({ visibility }) });
+  }
+
+  /**
+   * Take an entry off your list. The record is kept with `status: 'removed'`
+   * (there is no delete); putting the topic back revives it.
+   * Resolves to `{ ok, removed, entry }`.
+   */
+  remove_topic_list_entry(list_type_key, entry_uuid, { reason } = {}) {
+    if (!list_type_key || !entry_uuid) throw new Error('list_type_key and entry_uuid are required');
+    return this._request('POST', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries/${encodeURIComponent(entry_uuid)}/remove`, { json: withoutNulls({ reason }) });
+  }
+
+  /** The built-in list types, public custom ones and your own. Resolves to `{ ok, count, listTypes }`. */
+  list_topic_list_types() {
+    return this._request('GET', `${this.topicApiPrefix}/topic-list-types`);
+  }
+
+  /** Your own list type (`list_type_key`: lowercase letters, digits, `_`, `-`; built-in keys are 409). Resolves to `{ ok, listType }`. */
+  create_topic_list_type({ list_type_key, label, description, app_hint, visibility } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    return this._request('POST', `${this.topicApiPrefix}/topic-list-types`, {
+      json: withoutNulls({ listTypeKey: list_type_key, label, description, appHint: app_hint, visibility })
+    });
+  }
+
+  /**
+   * Topics by phrase, and people by the topics on their public lists.
+   * `topic_uuids` with `mode: 'all'` keeps people who listed every one;
+   * `list_type_keys` narrows to lists; `types` is `['user', 'topic']` by
+   * default. A person appears only through a public profile their entry
+   * names (`userProfileUuid`, `displayName`), never by account id; private,
+   * proposed, removed and sensitive-topic entries never count.
+   * Resolves to `{ ok, query, mode, users, topics }`.
+   */
+  search_graph({ query, topic_uuids, mode, types, list_type_keys, limit } = {}) {
+    if (!query && !(Array.isArray(topic_uuids) && topic_uuids.length)) throw new Error('query or topic_uuids is required');
+    return this._request('POST', `${this.topicApiPrefix}/search/graph`, {
+      json: withoutNulls({ query, topicUuids: topic_uuids, mode, types, listTypeKeys: list_type_keys, limit })
+    });
+  }
+
+  /**
+   * A person's shareable card: the public entries on their lists that point
+   * at this public profile, grouped by list, as topic uuids and labels.
+   * Resolves to `{ ok, profile, count, lists }`; a private, hidden or
+   * missing profile is a 404.
+   */
+  get_profile_topic_lists(user_profile_uuid) {
+    if (!user_profile_uuid) throw new Error('user_profile_uuid is required');
+    return this._request('GET', `${this.topicApiPrefix}/profiles/${encodeURIComponent(user_profile_uuid)}/topic-lists`);
+  }
+
   // ===== Object Categories (v0.2.2) =====
   create_object_category({
     name,
