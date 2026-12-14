@@ -99,3 +99,16 @@ test('list types, search and the card', async () => {
   assert.equal(`${last().method} ${last().url.pathname}`, `GET /api2.0/profiles/${U(6)}/topic-lists`);
   assert.throws(() => client.get_profile_topic_lists(''), /user_profile_uuid is required/);
 });
+
+test('get_my_profile reads and put_my_profile makes or edits the caller\'s own profile', async () => {
+  const reply = { ok: true, created: true, profile: { userProfileUuid: U(9), displayName: 'Avery', biography: null, username: null } };
+  const { client, last } = recording(reply);
+  assert.deepEqual(await client.get_my_profile(), reply);
+  assert.equal(`${last().method} ${last().url.pathname}`, 'GET /api2.0/me/profile');
+
+  await client.put_my_profile({ display_name: 'Avery', biography: 'Tide pools' });
+  assert.equal(`${last().method} ${last().url.pathname}`, 'PUT /api2.0/me/profile');
+  assert.deepEqual(last().body, { displayName: 'Avery', biography: 'Tide pools' });
+  await client.put_my_profile({ biography: 'Only the bio changes' });
+  assert.deepEqual(last().body, { biography: 'Only the bio changes' });
+});
