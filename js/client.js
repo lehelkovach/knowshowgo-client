@@ -36,6 +36,18 @@ function withoutNulls(obj) {
   return out;
 }
 
+/** An instant for a validity bound or an `as_of` read: a Date, or an ISO 8601 string passed as given. */
+function instantParam(value) {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+/** A `during` window: `'from/to'` as given, or `{ from, to }` with either side open. */
+function duringParam(value) {
+  if (typeof value === 'string') return value;
+  const side = (v) => (v === null || v === undefined ? '' : instantParam(v));
+  return `${side(value?.from)}/${side(value?.to)}`;
+}
+
 // KA4b: the proof-view fields of close_relation / evaluate_joins. Absent when
 // not asked for, so the request body is unchanged for existing callers;
 // `describe` only on the literal true.
@@ -2269,7 +2281,11 @@ export class KnowShowGoClient {
     // (three ConceptObject uuids). Leave them out and the call is unchanged.
     subject_uuid = null,
     predicate_uuid = null,
-    object_uuid = null
+    object_uuid = null,
+    // FLOCK-EVENTS1: when the claim holds. `valid_from` is inclusive, `valid_to`
+    // exclusive; either may be left out, and a claim with neither is always valid.
+    valid_from = null,
+    valid_to = null
   }) {
     return this._request('POST', '/api/assertions', {
       json: {
@@ -2287,6 +2303,8 @@ export class KnowShowGoClient {
         ...(subject_uuid ? { subjectUuid: subject_uuid } : {}),
         ...(predicate_uuid ? { predicateUuid: predicate_uuid } : {}),
         ...(object_uuid ? { objectUuid: object_uuid } : {}),
+        ...(valid_from ? { validFrom: instantParam(valid_from) } : {}),
+        ...(valid_to ? { validTo: instantParam(valid_to) } : {}),
         ...securityClassField(security_class, scope)
       }
     });
@@ -2353,9 +2371,15 @@ export class KnowShowGoClient {
    * `why: true` (WHY1) gives each claim a `why` block: sources with tier and
    * speaker, version chain, contested peers, model or Logic IR rule, status
    * with the reason. Another owner's private claim is simply absent.
+   * FLOCK-EVENTS1: `as_of` (an instant) lists only the claims that hold then;
+   * `during` (`'from/to'` or `{ from, to }`, either side open) those that hold at
+   * any time in it. A claim with no validity is always valid; omit both and the
+   * call is unchanged.
    */
-  get_assertions({ subject = null, predicate = null, obj = undefined, uuid = null, why = false } = {}) {
+  get_assertions({ subject = null, predicate = null, obj = undefined, uuid = null, why = false, as_of = null, during = null } = {}) {
     const params = {};
+    if (as_of) params.asOf = instantParam(as_of);
+    if (during) params.during = duringParam(during);
     if (subject !== null && subject !== undefined) params.subject = subject;
     if (predicate !== null && predicate !== undefined) params.predicate = predicate;
     if (obj !== undefined) params.object = obj;
@@ -2476,8 +2500,14 @@ export class KnowShowGoClient {
     });
   }
 
-  get_snapshot(entity_id) {
-    return this._request('GET', `/api/entities/${encodeURIComponent(entity_id)}/snapshot`).then(r => r.snapshot);
+  /**
+   * Resolved values for an entity. `as_of` (an instant, FLOCK-EVENTS1) resolves
+   * among the claims that hold then; omit it and the call is unchanged.
+   */
+  get_snapshot(entity_id, { as_of = null } = {}) {
+    return this._request('GET', `/api/entities/${encodeURIComponent(entity_id)}/snapshot`, {
+      params: as_of ? { asOf: instantParam(as_of) } : undefined
+    }).then(r => r.snapshot);
   }
 
   get_evidence(entity_id, { predicate = null } = {}) {
@@ -2790,6 +2820,63 @@ export class KnowShowGoClient {
     return this._request('PUT', `${this.topicApiPrefix}/me/profile`, {
       json: withoutNulls({ displayName: display_name, biography })
     });
+  }
+
+  // ===== Meeting registry (FLOCK-EVENTS1) =====
+  /**
+   * Import Meeting Guide rows (a bare array, or `{ meetings, source }` through
+   * `source`): at most 200 per call, one object per meeting (the same meeting twice
+   * is one), a bad row is refused with its index and reason and writes nothing.
+   * Needs the admin token (the registry is one public list). Resolves to
+   * `{ ok, created, existing, updated, rejected: [{ index, reason }] }`.
+   */
+  import_meetings(meetings, { source = null } = {}) {
+    if (!Array.isArray(meetings)) throw new Error('meetings must be an array of Meeting Guide rows');
+    return this._request('POST', `${this.topicApiPrefix}/meetings/import`, {
+      json: source ? { meetings, source } : meetings
+    });
+  }
+
+  /**
+   * Find meetings by `day` (0 = Sunday), `time_from` / `time_to` (HH:MM), `city`,
+   * `region`, `postal_code`, `type`, free text `q`, or distance (`lat`, `lng`,
+   * `radius_km`, nearest first), valid now or at `as_of` / `during`. Ordered
+   * deterministically; `limit` (max 100) and `offset` page. Public: no token
+   * needed. An empty registry is an empty list. Resolves to `{ ok, meetings, ... }`.
+   */
+  search_meetings({ day, time_from, time_to, city, region, postal_code, type, q, lat, lng, radius_km, as_of, during, limit, offset } = {}) {
+    const params = withoutNulls({
+      day,
+      timeFrom: time_from,
+      timeTo: time_to,
+      city,
+      region,
+      postalCode: postal_code,
+      type,
+      q,
+      lat,
+      lng,
+      radiusKm: radius_km,
+      asOf: as_of ? instantParam(as_of) : undefined,
+      during: during ? duringParam(during) : undefined,
+      limit,
+      offset
+    });
+    return this._request('GET', `${this.topicApiPrefix}/meetings`, { params });
+  }
+
+  /**
+   * One meeting. `format`: `'json'` (default, an object), `'ics'` (an iCalendar
+   * string with a weekly rule, to save as a calendar entry) or `'jsonld'` (a
+   * schema.org Event object).
+   */
+  async get_meeting(uuid, { format = 'json' } = {}) {
+    if (!uuid) throw new Error('uuid is required');
+    if (!['json', 'ics', 'jsonld'].includes(format)) throw new Error("format must be 'json', 'ics' or 'jsonld'");
+    const out = await this._request('GET', `${this.topicApiPrefix}/meetings/${encodeURIComponent(uuid)}`, {
+      params: format === 'json' ? undefined : { format }
+    });
+    return format === 'jsonld' && typeof out === 'string' ? JSON.parse(out) : out;
   }
 
   // ===== Object Categories (v0.2.2) =====

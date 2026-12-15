@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+- **FLOCK-EVENTS1: the meeting registry and validity on claims** (paired with KSG's unreleased `/meetings` routes and `validFrom` / `validTo` reads).
+  - **JS (npm) and Python (PyPI):** `import_meetings`, `search_meetings`, `get_meeting` (`json`, `ics`, `jsonld`); `valid_from` / `valid_to` on `create_assertion`; `as_of` / `during` on `get_assertions`; `as_of` on `get_snapshot`. Every new parameter is sent only when given, so an existing call's request is unchanged. The Python client gains an internal text mode for the iCalendar answer.
+  - `js/capabilities.json` synced from KSG `dev` (the `meetings` capability).
+  - Tests: `js/meetings.test.mjs` (4), `python/tests/test_meetings.py` (5).
+
 - **FLOCK-PROFILE1: your own profile** (paired with KSG's unreleased `GET|PUT /me/profile`).
   - **JS (npm) and Python (PyPI):** `get_my_profile` and `put_my_profile` (`display_name`, `biography`). One public profile per owner; the uuid never changes, so a shared link keeps working; an edit is a new claim, the old name stays in the history. Entries that name no profile show on it.
   - `js/capabilities.json` synced from KSG `dev` (the two routes under `topic-lists`).

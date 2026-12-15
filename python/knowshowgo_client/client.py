@@ -347,6 +347,23 @@ def _camel(key: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in rest)
 
 
+def _instant_param(value: Any) -> Any:
+    """An instant for a validity bound or an ``as_of`` read: a datetime as ISO 8601, or a string as given."""
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _during_param(value: Any) -> str:
+    """A ``during`` window: ``"from/to"`` as given, or ``{"from": a, "to": b}`` / ``(a, b)`` with either side open."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        start, end = value.get("from"), value.get("to")
+    else:
+        start, end = value
+    side = lambda v: "" if v is None else str(_instant_param(v))  # noqa: E731
+    return f"{side(start)}/{side(end)}"
+
+
 def _without_nulls(body: Dict[str, Any]) -> Dict[str, Any]:
     """``body`` without the keys whose value is ``None``: send only what was given."""
     return {k: v for k, v in body.items() if v is not None}
@@ -699,6 +716,7 @@ class KnowShowGoClient:
             agent_session_id = self.default_agent_session_id
 
         auth_token = self._resolve_auth_token(kwargs.pop("auth_token", None))
+        raw_text = kwargs.pop("_raw_text", False)  # a route that answers text (an iCalendar file), not JSON
         admin_secret = kwargs.pop("admin_secret", None)
         if admin_secret is None:
             admin_secret = self.admin_secret
@@ -754,7 +772,7 @@ class KnowShowGoClient:
             message = body.get("error") if isinstance(body, dict) and body.get("error") else f"429 rate limited: {method} {endpoint}"
             raise KnowShowGoRateLimited(message, response=response, retry_after=wait, rate_limit=limits, body=body)
         response.raise_for_status()
-        return response.json()
+        return response.text if raw_text else response.json()
 
     def get_release_manifest(self) -> Dict[str, Any]:
         """Fetch server release manifest and supported endpoint contract"""
@@ -2304,6 +2322,8 @@ class KnowShowGoClient:
         source: str = "user",
         security_class: Optional[str] = None,
         scope: Optional[str] = None,
+        valid_from: Optional[Any] = None,
+        valid_to: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Create an assertion.
 
@@ -2312,6 +2332,10 @@ class KnowShowGoClient:
         leaves it out is unchanged. A private claim is stored under the caller's
         owner identity and read back only by that owner; the server validates
         the value.
+
+        ``valid_from`` (inclusive) and ``valid_to`` (exclusive) say when the claim
+        holds (FLOCK-EVENTS1); either may be left out, and a claim with neither is
+        always valid.
         """
         data = {
             "subject": subject,
@@ -2320,6 +2344,10 @@ class KnowShowGoClient:
             "truth": truth,
             "source": source
         }
+        if valid_from:
+            data["validFrom"] = _instant_param(valid_from)
+        if valid_to:
+            data["validTo"] = _instant_param(valid_to)
         data.update(_security_class_field(security_class, scope))
         return self._request("POST", "/api/assertions", json=data)
 
@@ -2382,8 +2410,15 @@ class KnowShowGoClient:
         obj: Optional[Any] = None,
         uuid: Optional[str] = None,
         why: bool = False,
+        as_of: Optional[Any] = None,
+        during: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """Get assertions with optional filters, or one claim by ``uuid``.
+
+        ``as_of`` (an instant) lists only the claims that hold then; ``during``
+        (``"from/to"``, ``{"from": a, "to": b}`` or ``(a, b)``, either side open)
+        those that hold at any time in it (FLOCK-EVENTS1). A claim with no validity
+        is always valid; omit both and the call is unchanged.
 
         ``why=True`` (WHY1) gives each claim a ``why`` block: sources with tier
         and speaker, version chain, contested peers, model or Logic IR rule,
@@ -2400,6 +2435,10 @@ class KnowShowGoClient:
             params["uuid"] = uuid
         if why:
             params["why"] = "true"
+        if as_of:
+            params["asOf"] = _instant_param(as_of)
+        if during:
+            params["during"] = _during_param(during)
         result = self._request("GET", "/api/assertions", params=params)
         return result["assertions"]
 
@@ -2540,9 +2579,11 @@ class KnowShowGoClient:
             params["predicate"] = predicate
         return self._request("GET", f"/api/entities/{entity_id}/beliefs", params=params)
 
-    def get_snapshot(self, entity_id: str) -> Dict[str, Any]:
-        """Get resolved values for an entity"""
-        result = self._request("GET", f"/api/entities/{entity_id}/snapshot")
+    def get_snapshot(self, entity_id: str, as_of: Optional[Any] = None) -> Dict[str, Any]:
+        """Get resolved values for an entity. ``as_of`` (an instant, FLOCK-EVENTS1)
+        resolves among the claims that hold then; omit it and the call is unchanged."""
+        params = {"asOf": _instant_param(as_of)} if as_of else None
+        result = self._request("GET", f"/api/entities/{entity_id}/snapshot", **({"params": params} if params else {}))
         return result["snapshot"]
 
     def get_evidence(
@@ -3018,6 +3059,77 @@ class KnowShowGoClient:
         """
         body = _without_nulls({"displayName": display_name, "biography": biography})
         return self._request("PUT", f"{self.topic_api_prefix}/me/profile", json=body)
+
+    # ===== Meeting registry (FLOCK-EVENTS1) =====
+
+    def import_meetings(self, meetings: List[Dict[str, Any]], source: Optional[str] = None) -> Dict[str, Any]:
+        """Import Meeting Guide rows (at most 200 per call).
+
+        One object per meeting (the same meeting twice is one); a bad row is refused
+        with its index and reason and writes nothing. Needs the admin token (the
+        registry is one public list). Returns ``{ ok, created, existing, updated,
+        rejected: [{ index, reason }] }``.
+        """
+        if not isinstance(meetings, list):
+            raise ValueError("meetings must be a list of Meeting Guide rows")
+        body: Any = {"meetings": meetings, "source": source} if source else meetings
+        return self._request("POST", f"{self.topic_api_prefix}/meetings/import", json=body)
+
+    def search_meetings(
+        self,
+        day: Optional[int] = None,
+        time_from: Optional[str] = None,
+        time_to: Optional[str] = None,
+        city: Optional[str] = None,
+        region: Optional[str] = None,
+        postal_code: Optional[str] = None,
+        type: Optional[str] = None,  # noqa: A002 - the Meeting Guide field name
+        q: Optional[str] = None,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        radius_km: Optional[float] = None,
+        as_of: Optional[Any] = None,
+        during: Optional[Any] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Find meetings by day (0 = Sunday), time of day (HH:MM), place or distance
+        (``lat``, ``lng``, ``radius_km``, nearest first), valid now or at ``as_of`` /
+        ``during``. Ordered deterministically; ``limit`` (max 100) and ``offset`` page.
+        Public: no token needed. An empty registry is an empty list.
+        """
+        params = _without_nulls({
+            "day": day,
+            "timeFrom": time_from,
+            "timeTo": time_to,
+            "city": city,
+            "region": region,
+            "postalCode": postal_code,
+            "type": type,
+            "q": q,
+            "lat": lat,
+            "lng": lng,
+            "radiusKm": radius_km,
+            "asOf": _instant_param(as_of) if as_of else None,
+            "during": _during_param(during) if during else None,
+            "limit": limit,
+            "offset": offset,
+        })
+        return self._request("GET", f"{self.topic_api_prefix}/meetings", params=params)
+
+    def get_meeting(self, uuid: str, format: str = "json") -> Any:  # noqa: A002
+        """One meeting: ``"json"`` (a dict), ``"ics"`` (an iCalendar string with a weekly
+        rule, to save as a calendar entry) or ``"jsonld"`` (a schema.org Event dict)."""
+        if not uuid:
+            raise ValueError("uuid is required")
+        if format not in ("json", "ics", "jsonld"):
+            raise ValueError("format must be 'json', 'ics' or 'jsonld'")
+        kwargs: Dict[str, Any] = {}
+        if format != "json":
+            kwargs["params"] = {"format": format}
+        if format == "ics":
+            kwargs["_raw_text"] = True
+        return self._request("GET", f"{self.topic_api_prefix}/meetings/{quote(uuid, safe='')}", **kwargs)
 
     # ===== Object Categories (v0.2.2) =====
 

@@ -214,7 +214,7 @@
       "audience": "agent",
       "since": "0.2.8; 0.2.59 (why and the contradiction inbox, WHY1)",
       "summary": "Weighted claims with votes, reinforcement, contradiction and retraction; any claim returns why it is believed (sources with tier and speaker, version chain, contested peers, model or Logic IR rule, status with the reason). The contradiction inbox lists the open contested sets (KS-TIER) with both sides’ sources and tiers.",
-      "whenToUse": "Prefer propositions (KG-P1) for new claims; use assertions to reinforce, contradict or retract an existing claim with a reason. To answer \"why do we believe this?\" about one value, `explain_claim(uuid)` (GET /assertions?uuid=…&why=true). To review disagreements, `list_contradictions()` (GET /assertions?contested=true); resolve one with `confirm_fact(side)` or `correct_fact(side, {obj})`, which write a new superseding version, never a delete.",
+      "whenToUse": "Prefer propositions (KG-P1) for new claims; use assertions to reinforce, contradict or retract an existing claim with a reason. To answer \"why do we believe this?\" about one value, `explain_claim(uuid)` (GET /assertions?uuid=…&why=true). To review disagreements, `list_contradictions()` (GET /assertions?contested=true); resolve one with `confirm_fact(side)` or `correct_fact(side, {obj})`, which write a new superseding version, never a delete. A claim may say when it holds: `validFrom` (inclusive) and `validTo` (exclusive) on `create_assertion`; `get_assertions` takes `asOf` (an instant) or `during` (`from/to`, either side open) to list only the claims valid then; a claim with no validity is always valid.",
       "routes": [
         "GET /assertions",
         "POST /assertions",
@@ -561,6 +561,35 @@
       }
     },
     {
+      "id": "meetings",
+      "title": "Meeting registry",
+      "audience": "agent",
+      "since": "unreleased (FLOCK-EVENTS1)",
+      "summary": "A public registry of recurring meetings (Meeting Guide shape: day, time, place, types). Import a Meeting Guide feed; find meetings by weekday, time of day, city, region, postal code, type or distance from a point, valid now or at a given instant; read one as JSON, iCalendar with a weekly rule, or schema.org JSON-LD. A meeting is a listing, never a list of people: nothing here takes, stores or returns an account, and a person's own list entry that names a meeting stays private.",
+      "whenToUse": "Load a feed once with `import_meetings` (the admin token, because the registry is one public list; at most 200 rows per call; a bad row is refused with its index and reason and writes nothing). Find meetings with `search_meetings` (`day`, `timeFrom`/`timeTo`, `city`, `region`, `postalCode`, `type`, `q`, `lat`/`lng`/`radiusKm`, `asOf`, `limit`/`offset`; a closed or not-yet-begun meeting is left out unless `asOf` or `during` says otherwise); give a person a calendar entry with `get_meeting` (`format: ics`).",
+      "routes": [
+        "POST /meetings/import",
+        "GET /meetings",
+        "GET /meetings/:uuid"
+      ],
+      "client": [
+        "import_meetings",
+        "search_meetings",
+        "get_meeting"
+      ],
+      "clientRoutes": {
+        "import_meetings": [
+          "POST /meetings/import"
+        ],
+        "search_meetings": [
+          "GET /meetings"
+        ],
+        "get_meeting": [
+          "GET /meetings/:uuid"
+        ]
+      }
+    },
+    {
       "id": "knowledge-search",
       "title": "Knowledge search (KL2 vectors, CM1 where), query, grounding",
       "audience": "agent",
@@ -624,7 +653,7 @@
       "audience": "agent",
       "since": "0.2.27",
       "summary": "Everything known about one thing: types, properties, beliefs, evidence, explanation and a one-trip hydration.",
-      "whenToUse": "To answer \"why do you think that\" use `explain_entity` / `get_evidence`; `hydrate_entity` for a full projection in one call.",
+      "whenToUse": "To answer \"why do you think that\" use `explain_entity` / `get_evidence`; `hydrate_entity` for a full projection in one call. `get_snapshot` takes `asOf` (an instant) to resolve among the claims valid then: a claim may carry `validFrom` (inclusive) and `validTo` (exclusive); one with neither is always valid.",
       "routes": [
         "GET /entities/:id/beliefs",
         "GET /entities/:id/evidence",
