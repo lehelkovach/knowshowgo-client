@@ -166,12 +166,12 @@ resolved into current snapshots.
 
 | Method | Signature (JS) |
 |---|---|
-| `create_assertion` | `{ subject, predicate, obj, source?, truth?, provenance?, security_class?, ... }`. `security_class: 'private'` (alias `scope`) stores the claim under the caller's owner identity so only that owner reads it back (server ≥ 0.2.35); sent only when given |
-| `get_assertions` | `{ subject?, predicate?, obj?, uuid?, why? }`; `why: true` adds each claim's `why` block (WHY1) |
+| `create_assertion` | `{ subject, predicate, obj, source?, truth?, provenance?, security_class?, valid_from?, valid_to?, ... }`; `valid_from` (inclusive) and `valid_to` (exclusive) say when the claim holds, each sent only when given (FLOCK-EVENTS1: KSG unreleased). `security_class: 'private'` (alias `scope`) stores the claim under the caller's owner identity so only that owner reads it back (server ≥ 0.2.35); sent only when given |
+| `get_assertions` | `{ subject?, predicate?, obj?, uuid?, why?, as_of?, during? }`; `why: true` adds each claim's `why` block (WHY1); `as_of` (an instant) lists only the claims that hold then, `during` (`'from/to'` or `{ from, to }`, either side open) those that hold at any time in it; a claim with no validity is always valid (FLOCK-EVENTS1, KSG unreleased) |
 | `explain_claim` | `(claimUuid)` → the claim with `why`: `sources` (tier, speaker, document/model), `versions`, `contested`, `inference`, `status: { state, stored, reason }`; null when absent or another owner's private claim (WHY1 / KSG-1) |
 | `list_contradictions` | `({ visibility?: 'private'\|'public', limit? })` → `{ contradictions: [{ id, subject, predicate, visibility, openedAt, sides[] }], total, truncated }`; resolve with `confirm_fact` / `correct_fact` on a side (WHY1 / KSG-2) |
 | `vote_assertion` | `(assertionId, { delta = 1 })` |
-| `get_snapshot` | `(entityId)` |
+| `get_snapshot` | `(entityId, { as_of? })`; `as_of` resolves among the claims that hold at that instant (FLOCK-EVENTS1, KSG unreleased) |
 | `get_evidence` | `(entityId, { predicate? })` |
 | `explain_entity` | `(entityId, { predicate? })` |
 | `get_entity_properties` | `(entityId, { predicate?, entityApiPrefix? })` → ranked `{ value, confidence, contested, claims[] }` map (`/api2.0`) |
@@ -283,6 +283,19 @@ under `/me` need an owner (a token or `owner_user_id`).
 | `get_profile_topic_lists` | `(userProfileUuid)` → `GET /profiles/:userProfileUuid/topic-lists`: the shareable card, `{ profile, count, lists: [{ listTypeKey, label, entries: [{ topicUuid, topicLabel, title, notes }] }] }`; 404 for a private, hidden or missing profile |
 | `get_my_profile` | `()` → `GET /me/profile`: your own public profile `{ profile: { userProfileUuid, displayName, biography, username } }`; 404 `profile_not_found` until you make one |
 | `put_my_profile` | `{ display_name?, biography? }` → `PUT /me/profile`: make your profile (201; `display_name`, 1-100 characters, required) or edit it (200). One per owner; the uuid never changes, so a shared link keeps working; an edit is a new claim and the old name stays in the history; entries that name no profile show on it |
+
+## Meeting registry (FLOCK-EVENTS1; KSG unreleased)
+
+A public registry of recurring meetings in the Meeting Guide shape. A meeting is a
+listing, never a list of people: nothing here takes, stores or returns an account, and a
+person's own list entry that names a meeting stays private. Reads need no token; importing
+needs the admin token, because the registry is one public list.
+
+| Method | Signature (JS) |
+|---|---|
+| `import_meetings` | `(meetings, { source? })` → `POST /meetings/import`: up to 200 Meeting Guide rows; one object per meeting (the same meeting twice is one); a bad row is refused with its index and reason and writes nothing; `{ created, existing, updated, rejected: [{ index, reason }] }` |
+| `search_meetings` | `{ day?, time_from?, time_to?, city?, region?, postal_code?, type?, q?, lat?, lng?, radius_km?, as_of?, during?, limit?, offset? }` → `GET /meetings`: `day` 0 = Sunday, times `HH:MM`, distance nearest first; a closed or not-yet-begun meeting is left out unless `as_of` or `during` says otherwise; an empty registry is an empty list |
+| `get_meeting` | `(uuid, { format? })` → `GET /meetings/:uuid`: `'json'` (default), `'ics'` (an iCalendar string with a weekly rule) or `'jsonld'` (a schema.org Event object); 404 for anything that is not a meeting |
 
 ## Objects & object categories
 
