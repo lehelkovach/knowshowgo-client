@@ -11,6 +11,7 @@ from .client import *  # noqa: F401,F403
 from .client import (  # explicit re-exports for tooling
     EntityProxy,
     KnowShowGoClient,
+    KsgEvaluateError,
     KnowShowGoRateLimited,
     LOCAL_API_BASE_URL,
     PUBLIC_API_BASE_URL,
@@ -18,4 +19,4 @@ from .client import (  # explicit re-exports for tooling
     resolve_base_url,
 )
 
-__version__ = "0.2.76"
+__version__ = "0.2.77"

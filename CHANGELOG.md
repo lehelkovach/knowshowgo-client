@@ -6,6 +6,35 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+## [0.2.77] - 2026-12-19 (paired with KSG 0.2.77)
+
+- **In plain words:** an agent can ask KnowShowGo whether what is stored answers a question and get yes, no or unknown with the claims it rests on: `evaluate(formula, { entailment, asOf })` (JS) / `evaluate(formula, entailment=True, as_of=None)` (Python), LOGIC-IR-CLIENT1 (#153, below). The methods that were waiting for a server release ship with it: `copy_procedure` (PROC-COPY1, #148), typed topic lists, people search and the profile card (FLOCK-LISTS1 + FLOCK-CARD1, #150), `get_my_profile` / `put_my_profile` (FLOCK-PROFILE1, #151), the meeting registry and `valid_from` / `valid_to` / `as_of` / `during` (FLOCK-EVENTS1, #152).
+- **Release commit:** version 0.2.77 in `package.json`, `package-lock.json`, `python/pyproject.toml`, `python/knowshowgo_client/__init__.py` (`scripts/bump-version.mjs`) and `mcp/server.json`; `js/capabilities.json` checked against the KSG 0.2.77 release commit (`npm run sync:capabilities`: already identical). The 0.2.76 release commit (#149), which had not come back to `dev`, is merged into this branch. To `main` and the release bundle only; not published to npm, PyPI or the MCP Registry.
+
+- **LOGIC-IR-CLIENT1: `evaluate` — does what is stored answer this question?** (paired with KSG's unreleased `entailment` on `POST /api2.0/logic-ir/evaluate`, GROUND-Q1).
+  - **JS (npm) and Python (PyPI):** `evaluate(formula, { entailment, asOf, scales, bindings, domainLimit })` / `evaluate(formula, entailment=True, as_of=None, ...)` → `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings, variables, derivation: { claims, atoms, entailment }, diagnostics, result }`. Entailment is on by default; `false` is the plain KG1 reading; nothing is recorded. A 400 raises `KsgEvaluateError` (JS `Error`, Python `requests.HTTPError`) with `code` `KSG_EVALUATE_BAD_ENTAILMENT`, `KSG_EVALUATE_RECORD_REFUSED`, `KSG_EVALUATE_IR_REQUIRED` or `KSG_EVALUATE_BAD_REQUEST`; other failures are unchanged. `evaluateLogicIr` / `evaluate_logic_ir` take `entailment` too, passed through as given (sent only when given).
+  - `js/capabilities.json` synced from the KSG rung branch: `evaluate` under `logic`, and PROP-MATCH1's `POST /propositions/match` (no client method yet, the manifest says why).
+  - Tests: `js/logic_ir_evaluate.test.mjs` (7), `python/tests/test_logic_ir_evaluate.py` (6). Nothing published.
+
+- **FLOCK-EVENTS1: the meeting registry and validity on claims** (paired with KSG's unreleased `/meetings` routes and `validFrom` / `validTo` reads).
+  - **JS (npm) and Python (PyPI):** `import_meetings`, `search_meetings`, `get_meeting` (`json`, `ics`, `jsonld`); `valid_from` / `valid_to` on `create_assertion`; `as_of` / `during` on `get_assertions`; `as_of` on `get_snapshot`. Every new parameter is sent only when given, so an existing call's request is unchanged. The Python client gains an internal text mode for the iCalendar answer.
+  - `js/capabilities.json` synced from KSG `dev` (the `meetings` capability).
+  - Tests: `js/meetings.test.mjs` (4), `python/tests/test_meetings.py` (5).
+
+- **FLOCK-PROFILE1: your own profile** (paired with KSG's unreleased `GET|PUT /me/profile`).
+  - **JS (npm) and Python (PyPI):** `get_my_profile` and `put_my_profile` (`display_name`, `biography`). One public profile per owner; the uuid never changes, so a shared link keeps working; an edit is a new claim, the old name stays in the history. Entries that name no profile show on it.
+  - `js/capabilities.json` synced from KSG `dev` (the two routes under `topic-lists`).
+  - Tests: `js/topic_lists.test.mjs`, `python/tests/test_topic_lists.py`.
+
+- **FLOCK-LISTS1 + FLOCK-CARD1: typed topic lists, people search and the profile card** (paired with KSG's unreleased `/me/topic-lists`, `/topic-list-types`, `/search/graph` and `/profiles/:uuid/topic-lists`; capability `topic-lists`).
+  - **JS (npm) and Python (PyPI):** `put_topic_list_entry`, `list_topic_lists`, `list_topic_list_entries`, `accept_topic_list_entry`, `remove_topic_list_entry`, `list_topic_list_types`, `create_topic_list_type`, `search_graph`, `get_profile_topic_lists`. An entry names a topic by uuid or by a phrase the server resolves to one topic; sensitive topics stay private; an agent's suggestion (`proposed: true` with `provenance`) waits for the person to accept it; removing keeps the record. Tests: `js/topic_lists.test.mjs` (3), `python/tests/test_topic_lists.py` (3).
+  - **`js/capabilities.json` synced from KSG `dev`**: the `topic-lists` capability, the S5 `POST /beta/signup` route (no client method, by design) and `POST /logic-ir/compare` (no client method yet). README capability table and `docs/API.md` updated.
+
+- **PROC-COPY1: `copy_procedure`, your own private copy of a shared procedure** (paired with KSG's unreleased `POST /api2.0/procedures/:uuid/copy`).
+  - **JS (npm):** `copy_procedure(procedure_uuid, { version, version_uuid, title })` → `{ ok, id, procedure_uuid, created, procedure, copiedFrom }`. The copy starts as your `candidate`; `copiedFrom` names the source `{ procedureId, versionUuid, version, title, state, copiedAt }`; record runs on the copy's id. `created: false` when you already copied that version; another owner's private procedure is a 404; no owner is a 401. Test: `js/server_parity.test.mjs` (1 new).
+  - **Python (PyPI):** `copy_procedure(procedure_uuid, version=None, version_uuid=None, title=None)`, the same. Test: `python/tests/test_server_parity.py` (1 new).
+  - **`js/capabilities.json` synced from KSG `dev`** (`npm run sync:capabilities`): the `copy_procedure` route, plus the `text-search-embedless`, `local-embedder` and `search-mixed-models` features KSG `dev` already had; the README capability table names them (the contract test required it) and `docs/API.md` has the new method. Nothing published.
+
 ## [0.2.76] - 2026-12-09 (paired with KSG 0.2.76)
 
 - **Release commit:** version 0.2.76 in `package.json`, `package-lock.json`, `python/pyproject.toml`, `python/knowshowgo_client/__init__.py` and `mcp/server.json`; `js/capabilities.json` synced from the KSG 0.2.76 release commit (the `admin-ops` `GET /ops/db-health` route and the features `text-search-embedless`, `local-embedder`, `search-mixed-models`, none with a client method change), and one README capability row naming those three features. The client number jumps from 0.2.40 to the server's 0.2.76 so the pair has one `X.Y.Z` again (KSG 0.2.70–0.2.75 shipped with the client unchanged). Ships the MCP quick start `docs/QUICKSTART-MCP.md` with the runnable K1–K5 examples under `examples/mcp/` (held by `js/mcp_examples_live.test.mjs`) and the corrected public docs (MCP-DOCS1, #147, below; published on the owner's words, 2026-12-09); `mcp/server.json` made publishable (MCP-LISTING1, #146); and `generalize_from_exemplar` / `match_prototypes` in a caller's own embedding space (`embedding_space_id`, both SDKs, #105). To `main` and the release bundle only; not published to npm, PyPI or the MCP Registry.

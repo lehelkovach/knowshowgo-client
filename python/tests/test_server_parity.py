@@ -243,6 +243,25 @@ class TestProcedureRunsAndVersions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version must be a positive integer"):
             client.record_procedure_run(U(30), True, version=0)
 
+    # PROC-COPY1 (knowshowgo, unreleased): POST /procedures/:uuid/copy -> service.js copyProcedure.
+    def test_copy_procedure(self):
+        copied_from = {"procedureId": U(30), "versionUuid": U(31), "version": 2, "state": "validated"}
+        reply = {"ok": True, "id": U(40), "procedure_uuid": U(40), "created": True, "procedure": {"id": U(40), "state": "candidate", "copiedFrom": copied_from}, "copiedFrom": copied_from}
+        client = make_client(reply, 201)
+        out = client.copy_procedure(U(30))
+        self.assertEqual(out, reply)
+        method, url, kwargs = last_call(client)
+        self.assertEqual((method, url), ("POST", f"{BASE}/api2.0/procedures/{U(30)}/copy"))
+        self.assertEqual(kwargs["json"], {})
+        client.copy_procedure(U(30), version=1, title="My quote steps")
+        self.assertEqual(last_call(client)[2]["json"], {"version": 1, "title": "My quote steps"})
+        client.copy_procedure(U(30), version_uuid=U(31))
+        self.assertEqual(last_call(client)[2]["json"], {"versionUuid": U(31)})
+        with self.assertRaisesRegex(ValueError, "procedure_uuid is required"):
+            client.copy_procedure("")
+        with self.assertRaisesRegex(ValueError, "version must be a positive integer"):
+            client.copy_procedure(U(30), version=0)
+
     # K2 (knowshowgo #386): GET /procedures/:uuid/evaluation (rest-api.js:11273, mounted at rest-api.js:11284)
     # -> service.js:254; stats from runStats (evaluation.js:78), regression (evaluation.js:107), state (service.js:260-263).
     def test_get_procedure_evaluation(self):

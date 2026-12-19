@@ -304,6 +304,27 @@ test('record_procedure_run sends the version that ran and heldOut', async () => 
   assert.throws(() => client.record_procedure_run(U(30), { ok: true, version: 0 }), /version must be a positive integer/);
 });
 
+// PROC-COPY1 (knowshowgo, unreleased): POST /procedures/:uuid/copy -> service.js copyProcedure:
+// the caller's own private copy, { ok, id, procedure_uuid, created, procedure, copiedFrom }; 201 when
+// made, 200 with created:false when that version was already copied; 404 for another owner's
+// private procedure; 401 with no owner.
+test('copy_procedure posts the version to copy and returns the copy with its lineage', async () => {
+  const copiedFrom = { procedureId: U(30), versionUuid: U(31), version: 2, title: 'Start a quote', state: 'validated', copiedAt: '2026-12-09T00:00:00Z' };
+  const reply = { ok: true, id: U(40), procedure_uuid: U(40), created: true, procedure: { id: U(40), ownerUserId: 'b', visibility: 'private', state: 'candidate', copiedFrom }, copiedFrom };
+  const { client, calls } = await recordingClient(() => [reply, 201]);
+  const out = await client.copy_procedure(U(30));
+  assert.deepEqual(out, reply);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url, `${BASE}/api2.0/procedures/${U(30)}/copy`);
+  assert.deepEqual(calls[0].body, {});
+  await client.copy_procedure(U(30), { version: 1, title: 'My quote steps' });
+  assert.deepEqual(calls[1].body, { version: 1, title: 'My quote steps' });
+  await client.copy_procedure(U(30), { version_uuid: U(31) });
+  assert.deepEqual(calls[2].body, { versionUuid: U(31) });
+  assert.throws(() => client.copy_procedure(''), /procedure_uuid is required/);
+  assert.throws(() => client.copy_procedure(U(30), { version: 0 }), /version must be a positive integer/);
+});
+
 // K2 (knowshowgo #386): GET /procedures/:uuid/evaluation (rest-api.js:11273, mounted on /api
 // and /api2.0 at rest-api.js:11284) -> service.js:254 { ok, procedureId, procedure, versions,
 // regression, unattributed, method }; per version stats from runStats (evaluation.js:78), the

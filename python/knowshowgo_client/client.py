@@ -9,6 +9,7 @@ import os
 import re
 import time
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 import requests
 from typing import Dict, Any, List, Optional, Union
 import json
@@ -346,6 +347,23 @@ def _camel(key: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in rest)
 
 
+def _instant_param(value: Any) -> Any:
+    """An instant for a validity bound or an ``as_of`` read: a datetime as ISO 8601, or a string as given."""
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _during_param(value: Any) -> str:
+    """A ``during`` window: ``"from/to"`` as given, or ``{"from": a, "to": b}`` / ``(a, b)`` with either side open."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        start, end = value.get("from"), value.get("to")
+    else:
+        start, end = value
+    side = lambda v: "" if v is None else str(_instant_param(v))  # noqa: E731
+    return f"{side(start)}/{side(end)}"
+
+
 def _without_nulls(body: Dict[str, Any]) -> Dict[str, Any]:
     """``body`` without the keys whose value is ``None``: send only what was given."""
     return {k: v for k, v in body.items() if v is not None}
@@ -529,6 +547,35 @@ class KnowShowGoRateLimited(requests.HTTPError):
         self.body = body
 
 
+class KsgEvaluateError(requests.HTTPError):
+    """LOGIC-IR-CLIENT1: a 400 from ``evaluate`` (POST /logic-ir/evaluate), typed.
+
+    ``code`` says which refusal: ``KSG_EVALUATE_BAD_ENTAILMENT`` (not ``True`` or
+    ``{"asOf": int year, "scales": {name: [levels]}}``), ``KSG_EVALUATE_RECORD_REFUSED``
+    (``record`` with ``entailment``), ``KSG_EVALUATE_IR_REQUIRED`` (no formula; also
+    raised before any call, with ``status_code`` None), ``KSG_EVALUATE_BAD_REQUEST``
+    (any other 400). A subclass of ``requests.HTTPError`` so existing handlers still
+    catch it.
+    """
+
+    def __init__(self, message, response=None, status_code=None, code="KSG_EVALUATE_BAD_REQUEST", body=None):
+        super().__init__(message, response=response)
+        self.status_code = status_code
+        self.code = code
+        self.body = body
+
+
+def _evaluate_error_code(message) -> str:
+    m = str(message or "")
+    if m.startswith("entailment is true or"):
+        return "KSG_EVALUATE_BAD_ENTAILMENT"
+    if m.startswith("record is not available with entailment"):
+        return "KSG_EVALUATE_RECORD_REFUSED"
+    if m.startswith("ir or propositionRevisionUuid is required"):
+        return "KSG_EVALUATE_IR_REQUIRED"
+    return "KSG_EVALUATE_BAD_REQUEST"
+
+
 def _retry_after_seconds(value, now=None) -> Optional[float]:
     """Retry-After as seconds (delta seconds or an HTTP date); None when absent or unreadable."""
     if value is None or str(value).strip() == "":
@@ -698,6 +745,7 @@ class KnowShowGoClient:
             agent_session_id = self.default_agent_session_id
 
         auth_token = self._resolve_auth_token(kwargs.pop("auth_token", None))
+        raw_text = kwargs.pop("_raw_text", False)  # a route that answers text (an iCalendar file), not JSON
         admin_secret = kwargs.pop("admin_secret", None)
         if admin_secret is None:
             admin_secret = self.admin_secret
@@ -753,7 +801,7 @@ class KnowShowGoClient:
             message = body.get("error") if isinstance(body, dict) and body.get("error") else f"429 rate limited: {method} {endpoint}"
             raise KnowShowGoRateLimited(message, response=response, retry_after=wait, rate_limit=limits, body=body)
         response.raise_for_status()
-        return response.json()
+        return response.text if raw_text else response.json()
 
     def get_release_manifest(self) -> Dict[str, Any]:
         """Fetch server release manifest and supported endpoint contract"""
@@ -1450,6 +1498,7 @@ class KnowShowGoClient:
         proposition_revision_uuid: Optional[str] = None,
         membership_predicate: Optional[str] = None,
         record: bool = False,
+        entailment: Optional[Union[bool, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Truth of a quantifier-free formula against stored claims (KG1).
 
@@ -1470,11 +1519,82 @@ class KnowShowGoClient:
             body["membershipPredicate"] = membership_predicate
         if record is True:
             body["record"] = True
+        # GROUND-Q1: ``True`` or ``{"asOf", "scales"}``; sent as given (the route checks it).
+        if entailment is not None and entailment is not False:
+            body["entailment"] = entailment
         return self._request(
             "POST",
             f"{self.prototype_api_prefix}/logic-ir/evaluate",
             json=body,
         )
+
+    def evaluate(
+        self,
+        formula: Optional[Dict[str, Any]],
+        entailment: Optional[Union[bool, Dict[str, Any]]] = True,
+        as_of: Optional[int] = None,
+        scales: Optional[Dict[str, List[str]]] = None,
+        bindings: Optional[List[Dict[str, Any]]] = None,
+        domain_limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """LOGIC-IR-CLIENT1: does what is stored answer this question?
+
+        ``formula`` is a Logic IR formula (a bare one is sent as 0.1.0). With
+        ``entailment`` (on by default; ``True`` or ``{"asOf", "scales"}``; ``as_of``
+        a year) the server reads atoms by entailment over the claims the caller
+        may read: containment, is_a, broader predicates, inverses, statement
+        qualifiers on ``_e``. ``entailment=False`` is the plain KG1 reading.
+
+        Returns ``{"answer": "yes"|"no"|"unknown", "truth", "refused", "bindings",
+        "variables", "derivation": {"claims", "atoms", "entailment"}, "diagnostics",
+        "result"}``: ``bindings`` are a free variable's witnesses, ``derivation``
+        the claims and steps (``atoms[].because``) the answer rests on, ``result``
+        the route's body. A construct the server does not read is an answer
+        (unknown, ``refused`` True), not an exception. Nothing is recorded. A 400
+        raises ``KsgEvaluateError``; other failures are unchanged.
+        """
+        if not isinstance(formula, dict) or not formula:
+            raise KsgEvaluateError("a formula (Logic IR object) is required", code="KSG_EVALUATE_IR_REQUIRED")
+        body: Dict[str, Any] = {"ir": formula if formula.get("logicIrVersion") else {"logicIrVersion": "0.1.0", **formula}}
+        if entailment is not False and entailment is not None:
+            opts: Dict[str, Any] = dict(entailment) if isinstance(entailment, dict) else {}
+            if scales is not None:
+                opts["scales"] = scales
+            if as_of is not None:
+                opts["asOf"] = as_of
+            body["entailment"] = opts if opts else True
+        if bindings is not None:
+            body["bindings"] = bindings
+        if domain_limit is not None:
+            body["domainLimit"] = domain_limit
+        try:
+            result = self._request("POST", f"{self.prototype_api_prefix}/logic-ir/evaluate", json=body)
+        except requests.HTTPError as err:
+            response = getattr(err, "response", None)
+            if getattr(response, "status_code", None) != 400:
+                raise
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            message = payload.get("error") if isinstance(payload, dict) and payload.get("error") else str(err)
+            raise KsgEvaluateError(message, response=response, status_code=400, code=_evaluate_error_code(message), body=payload) from err
+        result = result if isinstance(result, dict) else {}
+        truth = result.get("truth") or "unknown"
+        return {
+            "answer": {"true": "yes", "false": "no"}.get(truth, "unknown"),
+            "truth": truth,
+            "refused": result.get("decision") != "evaluated",
+            "bindings": result.get("answers") if isinstance(result.get("answers"), list) else [],
+            "variables": result.get("variables") if isinstance(result.get("variables"), list) else [],
+            "derivation": {
+                "claims": result.get("claimsConsulted") if isinstance(result.get("claimsConsulted"), list) else [],
+                "atoms": result.get("atoms") if isinstance(result.get("atoms"), list) else [],
+                "entailment": result.get("entailment"),
+            },
+            "diagnostics": result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else [],
+            "result": result,
+        }
 
     def explain_derivation(self, derivation_uuid: str) -> Dict[str, Any]:
         """Walk a derivation back through the graph (KG2).
@@ -1795,6 +1915,33 @@ class KnowShowGoClient:
             "heldOut": True if held_out is True else None,
         })
         return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/runs", json=body)
+
+    def copy_procedure(
+        self,
+        procedure_uuid: str,
+        version: Optional[int] = None,
+        version_uuid: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """PROC-COPY1: your own private copy of a procedure you may read.
+
+        Copies the current version, or the one ``version`` / ``version_uuid``
+        names: its steps, goal, site and inputs. The copy starts as your
+        ``candidate`` whatever the source's state; your runs on it are its
+        evidence and the source's evaluation never moves. ``copiedFrom`` names
+        the source ``{ procedureId, versionUuid, version, title, state,
+        copiedAt }``; nothing is written on the source. Copying a version you
+        already copied returns that copy with ``created: False``. Returns
+        ``{ ok, id, procedure_uuid, created, procedure, copiedFrom }``. Another
+        owner's private procedure is a 404 (as for a missing one); a call with
+        no owner is a 401.
+        """
+        if not procedure_uuid:
+            raise ValueError("procedure_uuid is required")
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+            raise ValueError("version must be a positive integer")
+        body = _without_nulls({"version": version, "versionUuid": version_uuid, "title": title})
+        return self._request("POST", f"{self.prototype_api_prefix}/procedures/{procedure_uuid}/copy", json=body)
 
     def list_procedure_runs(self, procedure_uuid: str) -> Dict[str, Any]:
         """A procedure's runs (oldest first), lifecycle ``status``, IR-S1 ``state``
@@ -2276,6 +2423,8 @@ class KnowShowGoClient:
         source: str = "user",
         security_class: Optional[str] = None,
         scope: Optional[str] = None,
+        valid_from: Optional[Any] = None,
+        valid_to: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Create an assertion.
 
@@ -2284,6 +2433,10 @@ class KnowShowGoClient:
         leaves it out is unchanged. A private claim is stored under the caller's
         owner identity and read back only by that owner; the server validates
         the value.
+
+        ``valid_from`` (inclusive) and ``valid_to`` (exclusive) say when the claim
+        holds (FLOCK-EVENTS1); either may be left out, and a claim with neither is
+        always valid.
         """
         data = {
             "subject": subject,
@@ -2292,6 +2445,10 @@ class KnowShowGoClient:
             "truth": truth,
             "source": source
         }
+        if valid_from:
+            data["validFrom"] = _instant_param(valid_from)
+        if valid_to:
+            data["validTo"] = _instant_param(valid_to)
         data.update(_security_class_field(security_class, scope))
         return self._request("POST", "/api/assertions", json=data)
 
@@ -2354,8 +2511,15 @@ class KnowShowGoClient:
         obj: Optional[Any] = None,
         uuid: Optional[str] = None,
         why: bool = False,
+        as_of: Optional[Any] = None,
+        during: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """Get assertions with optional filters, or one claim by ``uuid``.
+
+        ``as_of`` (an instant) lists only the claims that hold then; ``during``
+        (``"from/to"``, ``{"from": a, "to": b}`` or ``(a, b)``, either side open)
+        those that hold at any time in it (FLOCK-EVENTS1). A claim with no validity
+        is always valid; omit both and the call is unchanged.
 
         ``why=True`` (WHY1) gives each claim a ``why`` block: sources with tier
         and speaker, version chain, contested peers, model or Logic IR rule,
@@ -2372,6 +2536,10 @@ class KnowShowGoClient:
             params["uuid"] = uuid
         if why:
             params["why"] = "true"
+        if as_of:
+            params["asOf"] = _instant_param(as_of)
+        if during:
+            params["during"] = _during_param(during)
         result = self._request("GET", "/api/assertions", params=params)
         return result["assertions"]
 
@@ -2512,9 +2680,11 @@ class KnowShowGoClient:
             params["predicate"] = predicate
         return self._request("GET", f"/api/entities/{entity_id}/beliefs", params=params)
 
-    def get_snapshot(self, entity_id: str) -> Dict[str, Any]:
-        """Get resolved values for an entity"""
-        result = self._request("GET", f"/api/entities/{entity_id}/snapshot")
+    def get_snapshot(self, entity_id: str, as_of: Optional[Any] = None) -> Dict[str, Any]:
+        """Get resolved values for an entity. ``as_of`` (an instant, FLOCK-EVENTS1)
+        resolves among the claims that hold then; omit it and the call is unchanged."""
+        params = {"asOf": _instant_param(as_of)} if as_of else None
+        result = self._request("GET", f"/api/entities/{entity_id}/snapshot", **({"params": params} if params else {}))
         return result["snapshot"]
 
     def get_evidence(
@@ -2826,6 +2996,241 @@ class KnowShowGoClient:
         if language is not None:
             data["language"] = language
         return self._request("POST", f"{self.topic_api_prefix}/topics/resolve-tag", json=data)
+
+    # ===== Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased) =====
+
+    def put_topic_list_entry(
+        self,
+        list_type_key: str,
+        topic_uuid: Optional[str] = None,
+        topic: Optional[str] = None,
+        visibility: Optional[str] = None,
+        title: Optional[str] = None,
+        notes: Optional[str] = None,
+        weight: Optional[float] = None,
+        user_profile_uuid: Optional[str] = None,
+        proposed: bool = False,
+        provenance: Optional[Dict[str, Any]] = None,
+        app_id: Optional[str] = None,
+        context: Any = None,
+    ) -> Dict[str, Any]:
+        """Add or update your entry for one topic on one list.
+
+        The list is ``interest``, ``have``, ``want``, ``can_do`` or a custom
+        type. Name the topic by ``topic_uuid`` or by ``topic`` (a phrase the
+        server resolves to one topic, so a second spelling updates the same
+        entry; 409 ``ambiguous_topic`` with ``candidates`` when it names two).
+        ``visibility`` is ``public`` (default) or ``private``; a sensitive
+        topic is always private (409 ``sensitive_topic`` on public). An agent
+        or import suggesting an entry passes ``proposed=True`` with
+        ``provenance={"source": ...}``: it stays private and off the list until
+        accepted. Returns ``{ ok, created, entry }``.
+        """
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        if not topic_uuid and not topic:
+            raise ValueError("topic_uuid or topic is required")
+        body = _without_nulls({
+            "topicUuid": topic_uuid,
+            "topic": topic,
+            "visibility": visibility,
+            "title": title,
+            "notes": notes,
+            "weight": weight,
+            "userProfileUuid": user_profile_uuid,
+            "proposed": True if proposed is True else None,
+            "provenance": provenance,
+            "appId": app_id,
+            "contextJson": context,
+        })
+        return self._request("PUT", f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries", json=body)
+
+    def list_topic_lists(self) -> Dict[str, Any]:
+        """Your list types with ``count`` (active) and ``proposed`` (waiting for you)."""
+        return self._request("GET", f"{self.topic_api_prefix}/me/topic-lists")
+
+    def list_topic_list_entries(self, list_type_key: str, status: Optional[str] = None) -> Dict[str, Any]:
+        """Your entries on one list; ``status`` is active (default), proposed, removed or all."""
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        return self._request(
+            "GET",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries",
+            params=_without_nulls({"status": status}),
+        )
+
+    def accept_topic_list_entry(self, list_type_key: str, entry_uuid: str, visibility: Optional[str] = None) -> Dict[str, Any]:
+        """Take a proposed entry onto your list; it keeps the provenance it was proposed with."""
+        if not list_type_key or not entry_uuid:
+            raise ValueError("list_type_key and entry_uuid are required")
+        return self._request(
+            "POST",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries/{quote(entry_uuid, safe='')}/accept",
+            json=_without_nulls({"visibility": visibility}),
+        )
+
+    def remove_topic_list_entry(self, list_type_key: str, entry_uuid: str, reason: Optional[str] = None) -> Dict[str, Any]:
+        """Take an entry off your list; the record is kept (``status: removed``), never deleted."""
+        if not list_type_key or not entry_uuid:
+            raise ValueError("list_type_key and entry_uuid are required")
+        return self._request(
+            "POST",
+            f"{self.topic_api_prefix}/me/topic-lists/{quote(list_type_key, safe='')}/entries/{quote(entry_uuid, safe='')}/remove",
+            json=_without_nulls({"reason": reason}),
+        )
+
+    def list_topic_list_types(self) -> Dict[str, Any]:
+        """The built-in list types, public custom ones and your own."""
+        return self._request("GET", f"{self.topic_api_prefix}/topic-list-types")
+
+    def create_topic_list_type(
+        self,
+        list_type_key: str,
+        label: Optional[str] = None,
+        description: Optional[str] = None,
+        app_hint: Optional[str] = None,
+        visibility: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Your own list type; built-in keys are 409."""
+        if not list_type_key:
+            raise ValueError("list_type_key is required")
+        body = _without_nulls({
+            "listTypeKey": list_type_key,
+            "label": label,
+            "description": description,
+            "appHint": app_hint,
+            "visibility": visibility,
+        })
+        return self._request("POST", f"{self.topic_api_prefix}/topic-list-types", json=body)
+
+    def search_graph(
+        self,
+        query: Optional[str] = None,
+        topic_uuids: Optional[List[str]] = None,
+        mode: Optional[str] = None,
+        types: Optional[List[str]] = None,
+        list_type_keys: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Topics by phrase, and people by the topics on their public lists.
+
+        A person appears only through a public profile their entry names, never
+        by account id; private, proposed, removed and sensitive-topic entries
+        never count. ``mode="all"`` keeps people who listed every topic in
+        ``topic_uuids``. Returns ``{ ok, query, mode, users, topics }``.
+        """
+        if not query and not topic_uuids:
+            raise ValueError("query or topic_uuids is required")
+        body = _without_nulls({
+            "query": query,
+            "topicUuids": topic_uuids,
+            "mode": mode,
+            "types": types,
+            "listTypeKeys": list_type_keys,
+            "limit": limit,
+        })
+        return self._request("POST", f"{self.topic_api_prefix}/search/graph", json=body)
+
+    def get_profile_topic_lists(self, user_profile_uuid: str) -> Dict[str, Any]:
+        """A person's shareable card: the public entries that point at this public profile, grouped by list."""
+        if not user_profile_uuid:
+            raise ValueError("user_profile_uuid is required")
+        return self._request("GET", f"{self.topic_api_prefix}/profiles/{quote(user_profile_uuid, safe='')}/topic-lists")
+
+    def get_my_profile(self) -> Dict[str, Any]:
+        """The caller's own public profile (the one their shareable card shows).
+
+        Returns ``{ ok, profile }``; a 404 ``profile_not_found`` until
+        :meth:`put_my_profile` makes one.
+        """
+        return self._request("GET", f"{self.topic_api_prefix}/me/profile")
+
+    def put_my_profile(
+        self,
+        display_name: Optional[str] = None,
+        biography: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Make the caller's public profile, or edit it.
+
+        One per owner and the uuid never changes, so a shared link keeps working;
+        an edit is a new claim, the earlier name stays in the history.
+        ``display_name`` (1-100 characters) is required to make one; ``biography``
+        (up to 500) is optional, and an edit keeps whatever it does not mention.
+        Returns ``{ ok, created, profile }``.
+        """
+        body = _without_nulls({"displayName": display_name, "biography": biography})
+        return self._request("PUT", f"{self.topic_api_prefix}/me/profile", json=body)
+
+    # ===== Meeting registry (FLOCK-EVENTS1) =====
+
+    def import_meetings(self, meetings: List[Dict[str, Any]], source: Optional[str] = None) -> Dict[str, Any]:
+        """Import Meeting Guide rows (at most 200 per call).
+
+        One object per meeting (the same meeting twice is one); a bad row is refused
+        with its index and reason and writes nothing. Needs the admin token (the
+        registry is one public list). Returns ``{ ok, created, existing, updated,
+        rejected: [{ index, reason }] }``.
+        """
+        if not isinstance(meetings, list):
+            raise ValueError("meetings must be a list of Meeting Guide rows")
+        body: Any = {"meetings": meetings, "source": source} if source else meetings
+        return self._request("POST", f"{self.topic_api_prefix}/meetings/import", json=body)
+
+    def search_meetings(
+        self,
+        day: Optional[int] = None,
+        time_from: Optional[str] = None,
+        time_to: Optional[str] = None,
+        city: Optional[str] = None,
+        region: Optional[str] = None,
+        postal_code: Optional[str] = None,
+        type: Optional[str] = None,  # noqa: A002 - the Meeting Guide field name
+        q: Optional[str] = None,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        radius_km: Optional[float] = None,
+        as_of: Optional[Any] = None,
+        during: Optional[Any] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Find meetings by day (0 = Sunday), time of day (HH:MM), place or distance
+        (``lat``, ``lng``, ``radius_km``, nearest first), valid now or at ``as_of`` /
+        ``during``. Ordered deterministically; ``limit`` (max 100) and ``offset`` page.
+        Public: no token needed. An empty registry is an empty list.
+        """
+        params = _without_nulls({
+            "day": day,
+            "timeFrom": time_from,
+            "timeTo": time_to,
+            "city": city,
+            "region": region,
+            "postalCode": postal_code,
+            "type": type,
+            "q": q,
+            "lat": lat,
+            "lng": lng,
+            "radiusKm": radius_km,
+            "asOf": _instant_param(as_of) if as_of else None,
+            "during": _during_param(during) if during else None,
+            "limit": limit,
+            "offset": offset,
+        })
+        return self._request("GET", f"{self.topic_api_prefix}/meetings", params=params)
+
+    def get_meeting(self, uuid: str, format: str = "json") -> Any:  # noqa: A002
+        """One meeting: ``"json"`` (a dict), ``"ics"`` (an iCalendar string with a weekly
+        rule, to save as a calendar entry) or ``"jsonld"`` (a schema.org Event dict)."""
+        if not uuid:
+            raise ValueError("uuid is required")
+        if format not in ("json", "ics", "jsonld"):
+            raise ValueError("format must be 'json', 'ics' or 'jsonld'")
+        kwargs: Dict[str, Any] = {}
+        if format != "json":
+            kwargs["params"] = {"format": format}
+        if format == "ics":
+            kwargs["_raw_text"] = True
+        return self._request("GET", f"{self.topic_api_prefix}/meetings/{quote(uuid, safe='')}", **kwargs)
 
     # ===== Object Categories (v0.2.2) =====
 

@@ -36,6 +36,18 @@ function withoutNulls(obj) {
   return out;
 }
 
+/** An instant for a validity bound or an `as_of` read: a Date, or an ISO 8601 string passed as given. */
+function instantParam(value) {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+/** A `during` window: `'from/to'` as given, or `{ from, to }` with either side open. */
+function duringParam(value) {
+  if (typeof value === 'string') return value;
+  const side = (v) => (v === null || v === undefined ? '' : instantParam(v));
+  return `${side(value?.from)}/${side(value?.to)}`;
+}
+
 // KA4b: the proof-view fields of close_relation / evaluate_joins. Absent when
 // not asked for, so the request body is unchanged for existing callers;
 // `describe` only on the literal true.
@@ -81,6 +93,36 @@ function toSnakeCase(name) {
 
 /** The procedure states a recall may hand over as trusted. */
 export const TRUSTED_PROCEDURE_STATES = Object.freeze(['validated', 'promoted']);
+
+/**
+ * LOGIC-IR-CLIENT1: a 400 from `evaluate` (POST /logic-ir/evaluate), typed.
+ * `code` says which refusal: KSG_EVALUATE_BAD_ENTAILMENT (not `true` or
+ * `{ asOf: integer year, scales: { name: [levels] } }`),
+ * KSG_EVALUATE_RECORD_REFUSED (`record` with `entailment`),
+ * KSG_EVALUATE_IR_REQUIRED (no formula; also thrown before any call, with
+ * `status` null), KSG_EVALUATE_BAD_REQUEST (any other 400: a malformed
+ * formula). `status` and `body` are the response's, as on every client error.
+ */
+export class KsgEvaluateError extends Error {
+  constructor(message, { status = null, code = 'KSG_EVALUATE_BAD_REQUEST', body = null } = {}) {
+    super(message);
+    this.name = 'KsgEvaluateError';
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+/** The route's 400 message → a KsgEvaluateError code (messages from knowshowgo rest-api.js). */
+function evaluateErrorCode(message) {
+  const m = String(message || '');
+  if (/^entailment is true or/.test(m)) return 'KSG_EVALUATE_BAD_ENTAILMENT';
+  if (/^record is not available with entailment/.test(m)) return 'KSG_EVALUATE_RECORD_REFUSED';
+  if (/^ir or propositionRevisionUuid is required/.test(m)) return 'KSG_EVALUATE_IR_REQUIRED';
+  return 'KSG_EVALUATE_BAD_REQUEST';
+}
+
+const ANSWER_OF_TRUTH = Object.freeze({ true: 'yes', false: 'no' });
 
 const includeTokens = (include) => (Array.isArray(include) ? include : String(include ?? '').split(','))
   .map((v) => String(v).trim().toLowerCase()).filter(Boolean);
@@ -1568,7 +1610,8 @@ export class KnowShowGoClient {
     bindings = null,
     propositionRevisionUuid = null,
     membershipPredicate = null,
-    record = false
+    record = false,
+    entailment = null
   } = {}) {
     const json = {};
     if (ir !== null && ir !== undefined) json.ir = ir;
@@ -1576,6 +1619,8 @@ export class KnowShowGoClient {
     if (propositionRevisionUuid) json.propositionRevisionUuid = propositionRevisionUuid;
     if (membershipPredicate) json.membershipPredicate = membershipPredicate;
     if (record === true) json.record = true;
+    // GROUND-Q1: `true` or `{ asOf, scales }`; sent as given (the route checks it).
+    if (entailment !== null && entailment !== undefined && entailment !== false) json.entailment = entailment;
     return this._request('POST', `${this.prototypeApiPrefix}/logic-ir/evaluate`, { json });
   }
 
@@ -1584,15 +1629,69 @@ export class KnowShowGoClient {
     bindings = null,
     proposition_revision_uuid = null,
     membership_predicate = null,
-    record = false
+    record = false,
+    entailment = null
   } = {}) {
     return this.evaluateLogicIr({
       ir,
       bindings,
       propositionRevisionUuid: proposition_revision_uuid,
       membershipPredicate: membership_predicate,
-      record
+      record,
+      entailment
     });
+  }
+
+  /**
+   * LOGIC-IR-CLIENT1: does what is stored answer this question? `formula` is a
+   * Logic IR formula (a bare one is sent as 0.1.0). With `entailment` (on by
+   * default; `true` or `{ asOf, scales }`, `asOf` a year, also given on its
+   * own) the server reads atoms by entailment over the claims the caller may
+   * read: containment, is_a, broader predicates, inverses, statement
+   * qualifiers on `_e`. `entailment: false` is the plain KG1 reading.
+   *
+   * Returns `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings,
+   * variables, derivation: { claims, atoms, entailment }, diagnostics, result }`:
+   * `bindings` are the witnesses of a free variable ("which x?"), `derivation`
+   * the claims and steps (`atoms[].because`) the answer rests on, `result` the
+   * route's body. A construct the server does not read is an answer
+   * (`unknown`, `refused: true`, with `diagnostics`), not an exception. Nothing
+   * is recorded. A 400 throws KsgEvaluateError; other failures are unchanged.
+   */
+  async evaluate(formula, { entailment = true, asOf = null, scales = null, bindings = null, domainLimit = null } = {}) {
+    if (!formula || typeof formula !== 'object' || Array.isArray(formula)) {
+      throw new KsgEvaluateError('a formula (Logic IR object) is required', { code: 'KSG_EVALUATE_IR_REQUIRED' });
+    }
+    const json = { ir: formula.logicIrVersion ? formula : { logicIrVersion: '0.1.0', ...formula } };
+    if (entailment !== false && entailment !== null) {
+      const opts = { ...(entailment && typeof entailment === 'object' ? entailment : {}) };
+      if (scales !== null && scales !== undefined) opts.scales = scales;
+      if (asOf !== null && asOf !== undefined) opts.asOf = asOf;
+      json.entailment = Object.keys(opts).length ? opts : true;
+    }
+    if (bindings !== null && bindings !== undefined) json.bindings = bindings;
+    if (domainLimit !== null && domainLimit !== undefined) json.domainLimit = domainLimit;
+    let result;
+    try {
+      result = await this._request('POST', `${this.prototypeApiPrefix}/logic-ir/evaluate`, { json });
+    } catch (err) {
+      if (err?.status !== 400) throw err;
+      throw new KsgEvaluateError(err.message, { status: 400, code: evaluateErrorCode(err.body?.error ?? err.message), body: err.body ?? null });
+    }
+    return {
+      answer: ANSWER_OF_TRUTH[result?.truth] || 'unknown',
+      truth: result?.truth ?? 'unknown',
+      refused: result?.decision !== 'evaluated',
+      bindings: Array.isArray(result?.answers) ? result.answers : [],
+      variables: Array.isArray(result?.variables) ? result.variables : [],
+      derivation: {
+        claims: Array.isArray(result?.claimsConsulted) ? result.claimsConsulted : [],
+        atoms: Array.isArray(result?.atoms) ? result.atoms : [],
+        entailment: result?.entailment ?? null
+      },
+      diagnostics: Array.isArray(result?.diagnostics) ? result.diagnostics : [],
+      result
+    };
   }
 
   /**
@@ -1862,6 +1961,27 @@ export class KnowShowGoClient {
         version,
         heldOut: held_out === true ? true : null
       })
+    });
+  }
+
+  /**
+   * PROC-COPY1: your own private copy of a procedure you may read (a shared
+   * one, or your own), at its current version or the one `version` /
+   * `version_uuid` names. The copy carries that version's steps, goal, site
+   * and inputs, and starts as your `candidate` whatever the source's state:
+   * your runs on it (`record_procedure_run` with the copy's id) are its
+   * evidence, and the source's evaluation never moves. `copiedFrom` names
+   * the source `{ procedureId, versionUuid, version, title, state, copiedAt }`;
+   * nothing is written on the source. Copying a version you already copied
+   * returns that copy with `created: false`. Resolves to `{ ok, id,
+   * procedure_uuid, created, procedure, copiedFrom }`. Another owner's private
+   * procedure is a 404 (as for a missing one); a call with no owner is a 401.
+   */
+  copy_procedure(procedure_uuid, { version, version_uuid, title } = {}) {
+    if (!procedure_uuid) throw new Error('procedure_uuid is required');
+    if (version != null && (!Number.isInteger(version) || version < 1)) throw new Error('version must be a positive integer');
+    return this._request('POST', `${this.prototypeApiPrefix}/procedures/${encodeURIComponent(procedure_uuid)}/copy`, {
+      json: withoutNulls({ version, versionUuid: version_uuid, title })
     });
   }
 
@@ -2248,7 +2368,11 @@ export class KnowShowGoClient {
     // (three ConceptObject uuids). Leave them out and the call is unchanged.
     subject_uuid = null,
     predicate_uuid = null,
-    object_uuid = null
+    object_uuid = null,
+    // FLOCK-EVENTS1: when the claim holds. `valid_from` is inclusive, `valid_to`
+    // exclusive; either may be left out, and a claim with neither is always valid.
+    valid_from = null,
+    valid_to = null
   }) {
     return this._request('POST', '/api/assertions', {
       json: {
@@ -2266,6 +2390,8 @@ export class KnowShowGoClient {
         ...(subject_uuid ? { subjectUuid: subject_uuid } : {}),
         ...(predicate_uuid ? { predicateUuid: predicate_uuid } : {}),
         ...(object_uuid ? { objectUuid: object_uuid } : {}),
+        ...(valid_from ? { validFrom: instantParam(valid_from) } : {}),
+        ...(valid_to ? { validTo: instantParam(valid_to) } : {}),
         ...securityClassField(security_class, scope)
       }
     });
@@ -2332,9 +2458,15 @@ export class KnowShowGoClient {
    * `why: true` (WHY1) gives each claim a `why` block: sources with tier and
    * speaker, version chain, contested peers, model or Logic IR rule, status
    * with the reason. Another owner's private claim is simply absent.
+   * FLOCK-EVENTS1: `as_of` (an instant) lists only the claims that hold then;
+   * `during` (`'from/to'` or `{ from, to }`, either side open) those that hold at
+   * any time in it. A claim with no validity is always valid; omit both and the
+   * call is unchanged.
    */
-  get_assertions({ subject = null, predicate = null, obj = undefined, uuid = null, why = false } = {}) {
+  get_assertions({ subject = null, predicate = null, obj = undefined, uuid = null, why = false, as_of = null, during = null } = {}) {
     const params = {};
+    if (as_of) params.asOf = instantParam(as_of);
+    if (during) params.during = duringParam(during);
     if (subject !== null && subject !== undefined) params.subject = subject;
     if (predicate !== null && predicate !== undefined) params.predicate = predicate;
     if (obj !== undefined) params.object = obj;
@@ -2455,8 +2587,14 @@ export class KnowShowGoClient {
     });
   }
 
-  get_snapshot(entity_id) {
-    return this._request('GET', `/api/entities/${encodeURIComponent(entity_id)}/snapshot`).then(r => r.snapshot);
+  /**
+   * Resolved values for an entity. `as_of` (an instant, FLOCK-EVENTS1) resolves
+   * among the claims that hold then; omit it and the call is unchanged.
+   */
+  get_snapshot(entity_id, { as_of = null } = {}) {
+    return this._request('GET', `/api/entities/${encodeURIComponent(entity_id)}/snapshot`, {
+      params: as_of ? { asOf: instantParam(as_of) } : undefined
+    }).then(r => r.snapshot);
   }
 
   get_evidence(entity_id, { predicate = null } = {}) {
@@ -2648,6 +2786,184 @@ export class KnowShowGoClient {
     return this._request('POST', `${this.topicApiPrefix}/topics/resolve-tag`, {
       json: { tag, phrase, language, topK: top_k, createIfMissing: create_if_missing }
     });
+  }
+
+  // ===== Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1; KSG unreleased) =====
+  /**
+   * Add or update your entry for one topic on one list: `interest`, `have`,
+   * `want`, `can_do`, or a custom type (`create_topic_list_type`). Name the
+   * topic by `topic_uuid`, or by `topic` (a phrase the server resolves to one
+   * topic, so a second spelling updates the same entry; 409
+   * `ambiguous_topic` with `candidates` when it names two). One entry per
+   * list and topic: 201 `created: true`, then 200 `created: false`.
+   * `visibility` is `public` (default: on your card and in people search) or
+   * `private`. A sensitive topic (health, recovery, religion, politics,
+   * sexuality) is always private; asking for public is 409 `sensitive_topic`.
+   * An agent or import suggesting an entry sends `proposed: true` with
+   * `provenance: { source, claimUuid?, file?, reason? }`: it stays private and
+   * off the list until the person accepts it. Resolves to
+   * `{ ok, created, entry }`. Needs an owner (token or `owner_user_id`).
+   */
+  put_topic_list_entry(list_type_key, { topic_uuid, topic, visibility, title, notes, weight, user_profile_uuid, proposed, provenance, app_id, context } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    if (!topic_uuid && !topic) throw new Error('topic_uuid or topic is required');
+    const json = withoutNulls({ topicUuid: topic_uuid, topic, visibility, title, notes, weight, userProfileUuid: user_profile_uuid, proposed: proposed === true ? true : null, provenance, appId: app_id, contextJson: context });
+    return this._request('PUT', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries`, { json });
+  }
+
+  /** Your list types with `count` (active entries) and `proposed` (waiting for you). Resolves to `{ ok, lists }`. */
+  list_topic_lists() {
+    return this._request('GET', `${this.topicApiPrefix}/me/topic-lists`);
+  }
+
+  /**
+   * Your entries on one list, newest first. `status`: `active` (default),
+   * `proposed` (suggestions waiting for you), `removed`, or `all`.
+   * Resolves to `{ ok, count, entries }`.
+   */
+  list_topic_list_entries(list_type_key, { status } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    return this._request('GET', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries`, { params: withoutNulls({ status }) });
+  }
+
+  /**
+   * Take a proposed entry onto your list. `visibility` defaults to what was
+   * proposed (public unless said otherwise); a sensitive topic stays private.
+   * The entry keeps the provenance it was proposed with. Resolves to
+   * `{ ok, accepted, entry }`; another owner's entry is a 404.
+   */
+  accept_topic_list_entry(list_type_key, entry_uuid, { visibility } = {}) {
+    if (!list_type_key || !entry_uuid) throw new Error('list_type_key and entry_uuid are required');
+    return this._request('POST', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries/${encodeURIComponent(entry_uuid)}/accept`, { json: withoutNulls({ visibility }) });
+  }
+
+  /**
+   * Take an entry off your list. The record is kept with `status: 'removed'`
+   * (there is no delete); putting the topic back revives it.
+   * Resolves to `{ ok, removed, entry }`.
+   */
+  remove_topic_list_entry(list_type_key, entry_uuid, { reason } = {}) {
+    if (!list_type_key || !entry_uuid) throw new Error('list_type_key and entry_uuid are required');
+    return this._request('POST', `${this.topicApiPrefix}/me/topic-lists/${encodeURIComponent(list_type_key)}/entries/${encodeURIComponent(entry_uuid)}/remove`, { json: withoutNulls({ reason }) });
+  }
+
+  /** The built-in list types, public custom ones and your own. Resolves to `{ ok, count, listTypes }`. */
+  list_topic_list_types() {
+    return this._request('GET', `${this.topicApiPrefix}/topic-list-types`);
+  }
+
+  /** Your own list type (`list_type_key`: lowercase letters, digits, `_`, `-`; built-in keys are 409). Resolves to `{ ok, listType }`. */
+  create_topic_list_type({ list_type_key, label, description, app_hint, visibility } = {}) {
+    if (!list_type_key) throw new Error('list_type_key is required');
+    return this._request('POST', `${this.topicApiPrefix}/topic-list-types`, {
+      json: withoutNulls({ listTypeKey: list_type_key, label, description, appHint: app_hint, visibility })
+    });
+  }
+
+  /**
+   * Topics by phrase, and people by the topics on their public lists.
+   * `topic_uuids` with `mode: 'all'` keeps people who listed every one;
+   * `list_type_keys` narrows to lists; `types` is `['user', 'topic']` by
+   * default. A person appears only through a public profile their entry
+   * names (`userProfileUuid`, `displayName`), never by account id; private,
+   * proposed, removed and sensitive-topic entries never count.
+   * Resolves to `{ ok, query, mode, users, topics }`.
+   */
+  search_graph({ query, topic_uuids, mode, types, list_type_keys, limit } = {}) {
+    if (!query && !(Array.isArray(topic_uuids) && topic_uuids.length)) throw new Error('query or topic_uuids is required');
+    return this._request('POST', `${this.topicApiPrefix}/search/graph`, {
+      json: withoutNulls({ query, topicUuids: topic_uuids, mode, types, listTypeKeys: list_type_keys, limit })
+    });
+  }
+
+  /**
+   * A person's shareable card: the public entries on their lists that point
+   * at this public profile, grouped by list, as topic uuids and labels.
+   * Resolves to `{ ok, profile, count, lists }`; a private, hidden or
+   * missing profile is a 404.
+   */
+  get_profile_topic_lists(user_profile_uuid) {
+    if (!user_profile_uuid) throw new Error('user_profile_uuid is required');
+    return this._request('GET', `${this.topicApiPrefix}/profiles/${encodeURIComponent(user_profile_uuid)}/topic-lists`);
+  }
+
+  /**
+   * The caller's own public profile (the one their shareable card shows).
+   * Resolves to `{ ok, profile: { userProfileUuid, displayName, biography,
+   * username } }`; a 404 `profile_not_found` until `put_my_profile` makes one.
+   */
+  get_my_profile() {
+    return this._request('GET', `${this.topicApiPrefix}/me/profile`);
+  }
+
+  /**
+   * Make the caller's public profile, or edit it. One per owner and the uuid
+   * never changes, so a shared link keeps working; an edit is a new claim, the
+   * earlier name stays in the history. `display_name` (1-100 characters) is
+   * required to make one; `biography` (up to 500) is optional, and an edit
+   * keeps whatever it does not mention. Resolves to `{ ok, created, profile }`.
+   */
+  put_my_profile({ display_name, biography } = {}) {
+    return this._request('PUT', `${this.topicApiPrefix}/me/profile`, {
+      json: withoutNulls({ displayName: display_name, biography })
+    });
+  }
+
+  // ===== Meeting registry (FLOCK-EVENTS1) =====
+  /**
+   * Import Meeting Guide rows (a bare array, or `{ meetings, source }` through
+   * `source`): at most 200 per call, one object per meeting (the same meeting twice
+   * is one), a bad row is refused with its index and reason and writes nothing.
+   * Needs the admin token (the registry is one public list). Resolves to
+   * `{ ok, created, existing, updated, rejected: [{ index, reason }] }`.
+   */
+  import_meetings(meetings, { source = null } = {}) {
+    if (!Array.isArray(meetings)) throw new Error('meetings must be an array of Meeting Guide rows');
+    return this._request('POST', `${this.topicApiPrefix}/meetings/import`, {
+      json: source ? { meetings, source } : meetings
+    });
+  }
+
+  /**
+   * Find meetings by `day` (0 = Sunday), `time_from` / `time_to` (HH:MM), `city`,
+   * `region`, `postal_code`, `type`, free text `q`, or distance (`lat`, `lng`,
+   * `radius_km`, nearest first), valid now or at `as_of` / `during`. Ordered
+   * deterministically; `limit` (max 100) and `offset` page. Public: no token
+   * needed. An empty registry is an empty list. Resolves to `{ ok, meetings, ... }`.
+   */
+  search_meetings({ day, time_from, time_to, city, region, postal_code, type, q, lat, lng, radius_km, as_of, during, limit, offset } = {}) {
+    const params = withoutNulls({
+      day,
+      timeFrom: time_from,
+      timeTo: time_to,
+      city,
+      region,
+      postalCode: postal_code,
+      type,
+      q,
+      lat,
+      lng,
+      radiusKm: radius_km,
+      asOf: as_of ? instantParam(as_of) : undefined,
+      during: during ? duringParam(during) : undefined,
+      limit,
+      offset
+    });
+    return this._request('GET', `${this.topicApiPrefix}/meetings`, { params });
+  }
+
+  /**
+   * One meeting. `format`: `'json'` (default, an object), `'ics'` (an iCalendar
+   * string with a weekly rule, to save as a calendar entry) or `'jsonld'` (a
+   * schema.org Event object).
+   */
+  async get_meeting(uuid, { format = 'json' } = {}) {
+    if (!uuid) throw new Error('uuid is required');
+    if (!['json', 'ics', 'jsonld'].includes(format)) throw new Error("format must be 'json', 'ics' or 'jsonld'");
+    const out = await this._request('GET', `${this.topicApiPrefix}/meetings/${encodeURIComponent(uuid)}`, {
+      params: format === 'json' ? undefined : { format }
+    });
+    return format === 'jsonld' && typeof out === 'string' ? JSON.parse(out) : out;
   }
 
   // ===== Object Categories (v0.2.2) =====

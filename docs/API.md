@@ -166,12 +166,12 @@ resolved into current snapshots.
 
 | Method | Signature (JS) |
 |---|---|
-| `create_assertion` | `{ subject, predicate, obj, source?, truth?, provenance?, security_class?, ... }`. `security_class: 'private'` (alias `scope`) stores the claim under the caller's owner identity so only that owner reads it back (server ≥ 0.2.35); sent only when given |
-| `get_assertions` | `{ subject?, predicate?, obj?, uuid?, why? }`; `why: true` adds each claim's `why` block (WHY1) |
+| `create_assertion` | `{ subject, predicate, obj, source?, truth?, provenance?, security_class?, valid_from?, valid_to?, ... }`; `valid_from` (inclusive) and `valid_to` (exclusive) say when the claim holds, each sent only when given (FLOCK-EVENTS1: KSG unreleased). `security_class: 'private'` (alias `scope`) stores the claim under the caller's owner identity so only that owner reads it back (server ≥ 0.2.35); sent only when given |
+| `get_assertions` | `{ subject?, predicate?, obj?, uuid?, why?, as_of?, during? }`; `why: true` adds each claim's `why` block (WHY1); `as_of` (an instant) lists only the claims that hold then, `during` (`'from/to'` or `{ from, to }`, either side open) those that hold at any time in it; a claim with no validity is always valid (FLOCK-EVENTS1, KSG unreleased) |
 | `explain_claim` | `(claimUuid)` → the claim with `why`: `sources` (tier, speaker, document/model), `versions`, `contested`, `inference`, `status: { state, stored, reason }`; null when absent or another owner's private claim (WHY1 / KSG-1) |
 | `list_contradictions` | `({ visibility?: 'private'\|'public', limit? })` → `{ contradictions: [{ id, subject, predicate, visibility, openedAt, sides[] }], total, truncated }`; resolve with `confirm_fact` / `correct_fact` on a side (WHY1 / KSG-2) |
 | `vote_assertion` | `(assertionId, { delta = 1 })` |
-| `get_snapshot` | `(entityId)` |
+| `get_snapshot` | `(entityId, { as_of? })`; `as_of` resolves among the claims that hold at that instant (FLOCK-EVENTS1, KSG unreleased) |
 | `get_evidence` | `(entityId, { predicate? })` |
 | `explain_entity` | `(entityId, { predicate? })` |
 | `get_entity_properties` | `(entityId, { predicate?, entityApiPrefix? })` → ranked `{ value, confidence, contested, claims[] }` map (`/api2.0`) |
@@ -261,6 +261,41 @@ Canonical subjects addressed by phrase tags.
 | `resolve_tag` | alias of `resolve_topic_tag` |
 
 ---
+
+## Typed topic lists (FLOCK-LISTS1, FLOCK-CARD1, FLOCK-PROFILE1; KSG unreleased)
+
+A person's lists of topics: `interest`, `have`, `want`, `can_do`, or a custom
+type. One entry per list and topic uuid. Entries are the owner's own records;
+`public` ones show on the owner's card and in people search. A sensitive topic
+(health, recovery, religion, politics, sexuality) is always private. Calls
+under `/me` need an owner (a token or `owner_user_id`).
+
+| Method | Signature (JS) |
+|---|---|
+| `put_topic_list_entry` | `(listTypeKey, { topic_uuid? \| topic?, visibility?, title?, notes?, weight?, user_profile_uuid?, proposed?, provenance?, app_id?, context? })` → `PUT /me/topic-lists/:listTypeKey/entries`: `topic` is a phrase resolved to one topic (409 `ambiguous_topic` with `candidates`); 201 made, 200 `created: false`; 409 `sensitive_topic` on a public sensitive entry; `proposed: true` needs `provenance.source` and stays private until accepted |
+| `list_topic_lists` | `()` → `GET /me/topic-lists`: your list types with `count` and `proposed` |
+| `list_topic_list_entries` | `(listTypeKey, { status? })` → `GET /me/topic-lists/:listTypeKey/entries`; `status` active (default), proposed, removed, all |
+| `accept_topic_list_entry` | `(listTypeKey, entryUuid, { visibility? })` → `POST …/entries/:entryUuid/accept`: a proposed entry onto your list, provenance kept |
+| `remove_topic_list_entry` | `(listTypeKey, entryUuid, { reason? })` → `POST …/entries/:entryUuid/remove`: off the list, record kept (`status: removed`) |
+| `list_topic_list_types` | `()` → `GET /topic-list-types`: built-in, public custom and your own |
+| `create_topic_list_type` | `{ list_type_key, label?, description?, app_hint?, visibility? }` → `POST /topic-list-types` (built-in keys 409) |
+| `search_graph` | `{ query? \| topic_uuids?, mode?, types?, list_type_keys?, limit? }` → `POST /search/graph`: topics by phrase; people by the topics on their public lists, through a public profile their entry names (`userProfileUuid`, `displayName`), never by account id |
+| `get_profile_topic_lists` | `(userProfileUuid)` → `GET /profiles/:userProfileUuid/topic-lists`: the shareable card, `{ profile, count, lists: [{ listTypeKey, label, entries: [{ topicUuid, topicLabel, title, notes }] }] }`; 404 for a private, hidden or missing profile |
+| `get_my_profile` | `()` → `GET /me/profile`: your own public profile `{ profile: { userProfileUuid, displayName, biography, username } }`; 404 `profile_not_found` until you make one |
+| `put_my_profile` | `{ display_name?, biography? }` → `PUT /me/profile`: make your profile (201; `display_name`, 1-100 characters, required) or edit it (200). One per owner; the uuid never changes, so a shared link keeps working; an edit is a new claim and the old name stays in the history; entries that name no profile show on it |
+
+## Meeting registry (FLOCK-EVENTS1; KSG unreleased)
+
+A public registry of recurring meetings in the Meeting Guide shape. A meeting is a
+listing, never a list of people: nothing here takes, stores or returns an account, and a
+person's own list entry that names a meeting stays private. Reads need no token; importing
+needs the admin token, because the registry is one public list.
+
+| Method | Signature (JS) |
+|---|---|
+| `import_meetings` | `(meetings, { source? })` → `POST /meetings/import`: up to 200 Meeting Guide rows; one object per meeting (the same meeting twice is one); a bad row is refused with its index and reason and writes nothing; `{ created, existing, updated, rejected: [{ index, reason }] }` |
+| `search_meetings` | `{ day?, time_from?, time_to?, city?, region?, postal_code?, type?, q?, lat?, lng?, radius_km?, as_of?, during?, limit?, offset? }` → `GET /meetings`: `day` 0 = Sunday, times `HH:MM`, distance nearest first; a closed or not-yet-begun meeting is left out unless `as_of` or `during` says otherwise; an empty registry is an empty list |
+| `get_meeting` | `(uuid, { format? })` → `GET /meetings/:uuid`: `'json'` (default), `'ics'` (an iCalendar string with a weekly rule) or `'jsonld'` (a schema.org Event object); 404 for anything that is not a meeting |
 
 ## Objects & object categories
 
@@ -441,7 +476,8 @@ and answers three-valued. Explained in [Procedures and logic](PROCEDURES-AND-LOG
 | Method | Signature (JS) |
 |---|---|
 | `evaluateLogicInference` / `evaluate_logic_inference` | `{ premiseRevisionUuids, conclusionRevisionUuid, argumentRevisionUuid?, record? }` → `decision: 'valid'\|'invalid'\|'unresolved'`; with `record: true` also `derivation: { ok, created, derivationUuid, rule, conclusionHash }` |
-| `evaluateLogicIr` / `evaluate_logic_ir` | `{ ir, bindings?, propositionRevisionUuid?, membershipPredicate?, record? }` → `{ decision, truth: 'true'\|'false'\|'unknown', atoms[], claimsConsulted[] }`; quantifiers and free variables are refused by name |
+| `evaluateLogicIr` / `evaluate_logic_ir` | `{ ir, bindings?, propositionRevisionUuid?, membershipPredicate?, record?, entailment? }` → `{ decision, truth: 'true'\|'false'\|'unknown', atoms[], claimsConsulted[] }`; quantifiers and free variables are refused by name. `entailment` (`true` or `{ asOf, scales }`, GROUND-Q1) is passed through as given |
+| `evaluate(formula, { entailment?, asOf?, scales?, bindings?, domainLimit? })` / `evaluate(formula, entailment=True, as_of=None, scales=None, bindings=None, domain_limit=None)` | LOGIC-IR-CLIENT1: "does what is stored answer this question?" — `POST /logic-ir/evaluate` with `entailment` (on by default; `false` is the plain reading) → `{ answer: 'yes'\|'no'\|'unknown', truth, refused, bindings (a free variable's witnesses), variables, derivation: { claims, atoms (each with `because`: claims and steps), entailment }, diagnostics, result }`. Only claims the caller may read count. A 400 throws `KsgEvaluateError` with `code` `KSG_EVALUATE_BAD_ENTAILMENT` \| `KSG_EVALUATE_RECORD_REFUSED` \| `KSG_EVALUATE_IR_REQUIRED` \| `KSG_EVALUATE_BAD_REQUEST`; a refused construct is an answer (`unknown`, `refused: true`) |
 | `explainDerivation` / `explain_derivation` | `(derivationUuid)` → `{ derivation, rule: { name, engineRevision }, premises[], conclusion }` |
 | `listDerivations` / `list_derivations` | `{ conclusionUuid }` → every derivation that derives that conclusion |
 | `create_syllogism` / `get_syllogism` | `{ title, premises, conclusion }` simple predicate-logic DAG |
@@ -519,6 +555,7 @@ Executable workflow DAGs with steps, dependencies, and selector repair.
 | `get_procedure_lifecycle` | `(procedureUuid)` → `{ procedureId, status, state, trusted, legacy, legacyReason, promotion, validation, currentVersion, runCount, lifecycle }` (LIFECYCLE1, 0.2.40). `state` is KSG's one set (`candidate \| validated \| promoted \| retired`), computed from the run marks; `trusted` is true only for validated or promoted. Reads `GET /procedures/:uuid?source=dagjson` (no graph compile) and falls back to the full read for a procedure without a dagJson; a missing one throws 404 |
 | `list_procedure_runs` | `(procedureUuid)` → `{ procedureId, status, state, currentVersion: { uuid, version, state, stateBasis } \| null, lifecycle, runs }`, read from `GET /procedures/:uuid` (the server has no separate runs route) |
 | `get_procedure_evaluation` | `(procedureUuid)` → `GET /procedures/:uuid/evaluation`: per version (newest first) `stats` (runs, verifiedSuccesses from oracle/email/api/person only, failures, successRate, Wilson 95% `interval`), `regression` against the previous version (one-sided Fisher exact, flagged at p < 0.05; `tested: false` when either side has no runs), `state`, `stateBasis`; plus `procedure`, `unattributed`, `method` |
+| `copy_procedure` | `(procedureUuid, { version?, version_uuid?, title? })` → `POST /procedures/:uuid/copy` (PROC-COPY1, KSG unreleased): your own private copy of a procedure you may read, at its current version or a named one; starts as your `candidate`; `copiedFrom` `{ procedureId, versionUuid, version, title, state, copiedAt }`; nothing written on the source; your runs and evaluation on the copy are its own. Resolves to `{ ok, id, procedure_uuid, created, procedure, copiedFrom }` (`created: false` when you already copied that version). Another owner's private procedure is a 404; no owner is a 401 |
 | `search_verified_procedures` | `({ goal?, site?, include?, limit?, achieves? })` → `GET /procedures/search`: semantic on goal, exact on site, trusted only (validated or promoted; LIFECYCLE1, 0.2.40, was verified) unless `include`; each result carries `status`, `state`, `trusted` and `currentVersion`; a hit the client drops from an older server is counted in `excluded.candidate`. ACT5a (server after 0.2.65): `achieves` (an action concept's uuid) keeps the procedures linked to that action or one under it (link with `assert_proposition({ subject_uuid, predicate: 'achieves', object_uuid })`); alone it enumerates them; the answer adds `query.achieves`, `results[].achieves`, `excluded.otherAction` and `unlinked` |
 | `create_procedure_version` | `(procedureUuid, { status?, implementation?, requires?, provides?, provenance? })` → `{ ok, procedureVersion, capabilityResolution }` |
 | `list_procedure_versions` | `(procedureUuid)` → `{ ok, procedureId, count, latest, versions }` |
