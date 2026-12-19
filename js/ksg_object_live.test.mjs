@@ -72,8 +72,12 @@ test('the real match ranking is ordered and each member names its source', { ski
   const uuid = await seedPerson();
   const person = await client.hydrate(uuid, { topK: 5 });
 
-  const scores = person.typesNow().map((t) => Number(t.score));
-  assert.deepEqual(scores, scores.slice().sort((a, b) => b - a), 'types not strongest-first');
+  // KG22b (KSG 0.2.77): stated membership ranks first (exact, derived,
+  // candidate, none), then score; `score` stays resemblance only.
+  const TIER = { exact: 0, derived: 1, candidate: 2, none: 3 };
+  const keys = person.typesNow().map((t) => [TIER[t.membershipStatus || t.membership] ?? 3, Number(t.score)]);
+  const ordered = keys.slice().sort((a, b) => (a[0] - b[0]) || (b[1] - a[1]));
+  assert.deepEqual(keys, ordered, 'types not ranked by membership, then strongest-first');
 
   for (const name of Object.keys(person.members)) {
     const explained = person.explain(name);
