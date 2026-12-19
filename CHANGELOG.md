@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+## [0.2.77] - 2026-12-19 (paired with KSG 0.2.77)
+
+- **In plain words:** an agent can ask KnowShowGo whether what is stored answers a question and get yes, no or unknown with the claims it rests on: `evaluate(formula, { entailment, asOf })` (JS) / `evaluate(formula, entailment=True, as_of=None)` (Python), LOGIC-IR-CLIENT1 (#153, below). The methods that were waiting for a server release ship with it: `copy_procedure` (PROC-COPY1, #148), typed topic lists, people search and the profile card (FLOCK-LISTS1 + FLOCK-CARD1, #150), `get_my_profile` / `put_my_profile` (FLOCK-PROFILE1, #151), the meeting registry and `valid_from` / `valid_to` / `as_of` / `during` (FLOCK-EVENTS1, #152).
+- **Release commit:** version 0.2.77 in `package.json`, `package-lock.json`, `python/pyproject.toml`, `python/knowshowgo_client/__init__.py` (`scripts/bump-version.mjs`) and `mcp/server.json`; `js/capabilities.json` checked against the KSG 0.2.77 release commit (`npm run sync:capabilities`: already identical). The 0.2.76 release commit (#149), which had not come back to `dev`, is merged into this branch. To `main` and the release bundle only; not published to npm, PyPI or the MCP Registry.
+
 - **LOGIC-IR-CLIENT1: `evaluate` — does what is stored answer this question?** (paired with KSG's unreleased `entailment` on `POST /api2.0/logic-ir/evaluate`, GROUND-Q1).
   - **JS (npm) and Python (PyPI):** `evaluate(formula, { entailment, asOf, scales, bindings, domainLimit })` / `evaluate(formula, entailment=True, as_of=None, ...)` → `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings, variables, derivation: { claims, atoms, entailment }, diagnostics, result }`. Entailment is on by default; `false` is the plain KG1 reading; nothing is recorded. A 400 raises `KsgEvaluateError` (JS `Error`, Python `requests.HTTPError`) with `code` `KSG_EVALUATE_BAD_ENTAILMENT`, `KSG_EVALUATE_RECORD_REFUSED`, `KSG_EVALUATE_IR_REQUIRED` or `KSG_EVALUATE_BAD_REQUEST`; other failures are unchanged. `evaluateLogicIr` / `evaluate_logic_ir` take `entailment` too, passed through as given (sent only when given).
   - `js/capabilities.json` synced from the KSG rung branch: `evaluate` under `logic`, and PROP-MATCH1's `POST /propositions/match` (no client method yet, the manifest says why).
