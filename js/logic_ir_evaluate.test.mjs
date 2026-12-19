@@ -133,3 +133,63 @@ test('evaluateLogicIr passes entailment through unchanged (raw route shape)', as
   await client.evaluateLogicIr({ ir: atom });
   assert.equal('entailment' in calls[2].body, false);
 });
+
+// DL1: `rules` are Logic IR implication rules run for this evaluation only.
+test('evaluate forwards entailment.rules: as an option, inside an entailment object, and the option wins', async () => {
+  const rule = { name: 'r1', ir: { logicIrVersion: '0.1.0', kind: 'Implies', if: atom, then: atom } };
+  const other = { name: 'r0', ir: rule.ir };
+  const { client, calls } = recordingClient(() => yes);
+  await client.evaluate(atom, { rules: [rule], asOf: 2026 });
+  assert.deepEqual(calls[0].body.entailment, { rules: [rule], asOf: 2026 });
+  await client.evaluate(atom, { entailment: { rules: [other] } });
+  assert.deepEqual(calls[1].body.entailment, { rules: [other] });
+  await client.evaluate(atom, { entailment: { rules: [other], scales: { s: ['a', 'b'] } }, rules: [rule] });
+  assert.deepEqual(calls[2].body.entailment, { rules: [rule], scales: { s: ['a', 'b'] } });
+  // With entailment off nothing about rules is sent.
+  await client.evaluate(atom, { entailment: false, rules: [rule] });
+  assert.equal('entailment' in calls[3].body, false);
+});
+
+// ASK1: a plain-English question, POST /api2.0/logic-ir/ask (knowshowgo src/logic_ir/ask/index.js).
+const askYes = {
+  answer: 'yes',
+  basis: [`Stored claim ${U(9)}: Avery Example lives in Oakland.`, 'Oakland is part of California.', 'So the answer is yes.'],
+  ir: atom,
+  frame: { cls: 'residence', predicate: 'lives_in', object: { labels: ['CA'] }, place: true, yes: true, no: true },
+  resolved: { subject: { uuid: U(2), label: 'Avery Example' }, object: { uuid: U(3), label: 'California' } },
+  claims: [U(9)],
+  revision: 'logic-ir-ask@0.1.0',
+  asOf: 2026
+};
+
+test('ask posts the question alone by default (the subject is the caller\'s own person) and returns the route\'s body', async () => {
+  const { client, calls } = recordingClient(() => askYes, { defaultOwnerUserId: 'owner-a-example' });
+  const out = await client.ask('Do you reside in CA?');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url.split('?')[0], 'https://ksg.example.test/api2.0/logic-ir/ask');
+  // The default owner rides along as the client's soft identity, as on every call.
+  assert.deepEqual(calls[0].body, { question: 'Do you reside in CA?', ownerUserId: 'owner-a-example' });
+  assert.equal(calls[0].headers['x-ksg-owner'], 'owner-a-example');
+  assert.deepEqual(out, askYes);
+});
+
+test('ask sends subject, asOf and allowLegalWeight (as options) only when given; ask_question is the snake_case form', async () => {
+  const { client, calls } = recordingClient(() => ({ answer: 'unknown', reason: 'legal_weight', basis: [], ir: null, frame: null }));
+  await client.ask('Are you authorized to work in the U.S.?', { subject: U(2), asOf: 2025, allowLegalWeight: true });
+  assert.deepEqual(calls[0].body, { question: 'Are you authorized to work in the U.S.?', subject: U(2), asOf: 2025, options: { allowLegalWeight: true } });
+  await client.ask('Do you speak Spanish?', { allowLegalWeight: false });
+  assert.deepEqual(calls[1].body, { question: 'Do you speak Spanish?' });
+  const out = await client.ask_question('Do you speak Spanish?', { subject: U(2), as_of: 2026, allow_legal_weight: true });
+  assert.deepEqual(calls[2].body, { question: 'Do you speak Spanish?', subject: U(2), asOf: 2026, options: { allowLegalWeight: true } });
+  assert.equal(out.answer, 'unknown');
+});
+
+test('ask: an unknown is an answer, not an exception; a subject the caller may not read is a 404 error', async () => {
+  let reply = { answer: 'unknown', reason: 'ambiguous', candidates: [{ uuid: U(5), label: 'Springfield' }, { uuid: U(6), label: 'Springfield' }], basis: [], ir: null, frame: {} };
+  const { client } = recordingClient(() => reply);
+  const out = await client.ask('Do you live in Springfield?');
+  assert.equal(out.reason, 'ambiguous');
+  assert.equal(out.candidates.length, 2);
+  reply = [{ error: 'subject not found' }, 404];
+  await assert.rejects(() => client.ask('Do you live in Oakland?', { subject: U(7) }), (err) => err.status === 404);
+});
