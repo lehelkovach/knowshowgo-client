@@ -14,6 +14,7 @@ from knowshowgo_client.client import *  # noqa: E402,F401,F403
 from knowshowgo_client.client import (  # noqa: E402
     EntityProxy,
     KnowShowGoClient,
+    KsgEvaluateError,
     LOCAL_API_BASE_URL,
     PUBLIC_API_BASE_URL,
     matches_route,

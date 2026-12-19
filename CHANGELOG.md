@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+- **LOGIC-IR-CLIENT1: `evaluate` — does what is stored answer this question?** (paired with KSG's unreleased `entailment` on `POST /api2.0/logic-ir/evaluate`, GROUND-Q1).
+  - **JS (npm) and Python (PyPI):** `evaluate(formula, { entailment, asOf, scales, bindings, domainLimit })` / `evaluate(formula, entailment=True, as_of=None, ...)` → `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings, variables, derivation: { claims, atoms, entailment }, diagnostics, result }`. Entailment is on by default; `false` is the plain KG1 reading; nothing is recorded. A 400 raises `KsgEvaluateError` (JS `Error`, Python `requests.HTTPError`) with `code` `KSG_EVALUATE_BAD_ENTAILMENT`, `KSG_EVALUATE_RECORD_REFUSED`, `KSG_EVALUATE_IR_REQUIRED` or `KSG_EVALUATE_BAD_REQUEST`; other failures are unchanged. `evaluateLogicIr` / `evaluate_logic_ir` take `entailment` too, passed through as given (sent only when given).
+  - `js/capabilities.json` synced from the KSG rung branch: `evaluate` under `logic`, and PROP-MATCH1's `POST /propositions/match` (no client method yet, the manifest says why).
+  - Tests: `js/logic_ir_evaluate.test.mjs` (7), `python/tests/test_logic_ir_evaluate.py` (6). Nothing published.
+
 - **FLOCK-EVENTS1: the meeting registry and validity on claims** (paired with KSG's unreleased `/meetings` routes and `validFrom` / `validTo` reads).
   - **JS (npm) and Python (PyPI):** `import_meetings`, `search_meetings`, `get_meeting` (`json`, `ics`, `jsonld`); `valid_from` / `valid_to` on `create_assertion`; `as_of` / `during` on `get_assertions`; `as_of` on `get_snapshot`. Every new parameter is sent only when given, so an existing call's request is unchanged. The Python client gains an internal text mode for the iCalendar answer.
   - `js/capabilities.json` synced from KSG `dev` (the `meetings` capability).

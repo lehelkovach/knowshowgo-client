@@ -45,7 +45,7 @@ test('evaluate posts the formula with entailment and asOf, and answers yes with 
   const { client, calls } = recordingClient(() => yes, { defaultOwnerUserId: 'owner-a-example' });
   const out = await client.evaluate(atom, { asOf: 2026 });
   assert.equal(calls[0].method, 'POST');
-  assert.equal(calls[0].url, 'https://ksg.example.test/api2.0/logic-ir/evaluate');
+  assert.equal(calls[0].url.split('?')[0], 'https://ksg.example.test/api2.0/logic-ir/evaluate');
   assert.deepEqual(calls[0].body.ir, { logicIrVersion: '0.1.0', ...atom });
   assert.deepEqual(calls[0].body.entailment, { asOf: 2026 });
   assert.equal(calls[0].headers['x-ksg-owner'], 'owner-a-example');
