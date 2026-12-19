@@ -133,3 +133,50 @@ class EvaluateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvaluateRulesTest(unittest.TestCase):
+    def test_rules_as_an_option_inside_entailment_and_the_option_wins(self):
+        rule = {"name": "r1", "ir": {"logicIrVersion": "0.1.0", "kind": "Implies", "if": ATOM, "then": ATOM}}
+        other = {"name": "r0", "ir": rule["ir"]}
+        c = make_client()
+        c.evaluate(ATOM, rules=[rule], as_of=2026)
+        self.assertEqual(last_body(c)["entailment"], {"rules": [rule], "asOf": 2026})
+        c.evaluate(ATOM, entailment={"rules": [other]})
+        self.assertEqual(last_body(c)["entailment"], {"rules": [other]})
+        c.evaluate(ATOM, entailment={"rules": [other]}, rules=[rule])
+        self.assertEqual(last_body(c)["entailment"], {"rules": [rule]})
+        c.evaluate(ATOM, entailment=False, rules=[rule])
+        self.assertNotIn("entailment", last_body(c))
+
+
+ASK_YES = {
+    "answer": "yes",
+    "basis": [f"Stored claim {U(9)}: Avery Example lives in Oakland.", "Oakland is part of California.", "So the answer is yes."],
+    "ir": ATOM,
+    "frame": {"cls": "residence", "predicate": "lives_in"},
+    "claims": [U(9)],
+}
+
+
+class AskTest(unittest.TestCase):
+    def test_ask_posts_the_question_and_returns_the_body(self):
+        c = make_client(ASK_YES)
+        out = c.ask("Do you reside in CA?")
+        args, kwargs = c.session.request.call_args
+        self.assertEqual((args[0], args[1]), ("POST", f"{BASE}/api2.0/logic-ir/ask"))
+        self.assertEqual({k: v for k, v in kwargs["json"].items() if k != "ownerUserId"}, {"question": "Do you reside in CA?"})
+        self.assertEqual(out, ASK_YES)
+
+    def test_ask_sends_subject_as_of_and_legal_weight_only_when_given(self):
+        c = make_client({"answer": "unknown", "reason": "legal_weight", "basis": [], "ir": None, "frame": None})
+        c.ask("Are you authorized to work in the U.S.?", subject=U(2), as_of=2025, allow_legal_weight=True)
+        self.assertEqual(last_body(c), {"question": "Are you authorized to work in the U.S.?", "subject": U(2), "asOf": 2025, "options": {"allowLegalWeight": True}})
+        out = c.ask_question("Do you speak Spanish?")
+        self.assertEqual(last_body(c), {"question": "Do you speak Spanish?"})
+        self.assertEqual(out["reason"], "legal_weight")
+
+    def test_a_subject_the_caller_may_not_read_is_an_http_error(self):
+        c = make_client({"error": "subject not found"}, status=404)
+        with self.assertRaises(requests.HTTPError):
+            c.ask("Do you live in Oakland?", subject=U(7))

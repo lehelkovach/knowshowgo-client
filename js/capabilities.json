@@ -704,10 +704,11 @@
       "id": "logic",
       "title": "Logic over the graph",
       "audience": "agent",
-      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare; LOGIC-IR-CLIENT1 evaluate with entailment)",
+      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare; LOGIC-IR-CLIENT1 evaluate with entailment; ASK1 ask)",
       "summary": "Pattern binding, transitive closure, relational joins, rules with derivations you can read back.",
-      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value; `evaluate(formula, { entailment, asOf })` (POST /logic-ir/evaluate with `entailment`) for \"does what is stored about this owner answer this question\": yes, no or unknown with the claims and steps it rests on and the witnesses of a free variable.",
+      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value; `evaluate(formula, { entailment, asOf })` (POST /logic-ir/evaluate with `entailment`) for \"does what is stored about this owner answer this question\": yes, no or unknown with the claims and steps it rests on and the witnesses of a free variable; `ask_question` (POST /logic-ir/ask) when you have the question in plain English (\"do you reside in CA?\", \"do you hold a bachelor's or higher?\"): yes, no or unknown with a plain-English basis citing claim ids, the IR and the frame; legal-weight questions stay unknown unless `options.allowLegalWeight`, secrets and ID or financial numbers are refused.",
       "routes": [
+        "POST /logic-ir/ask",
         "POST /logic-ir/bind",
         "POST /logic-ir/closure",
         "POST /logic-ir/compare",
@@ -804,7 +805,8 @@
         ]
       },
       "noClient": {
-        "POST /logic-ir/compare": "KSG-TYPED1: MCP compare_fact and REST for now; the SDK method ships with the paired knowshowgo-client release"
+        "POST /logic-ir/compare": "KSG-TYPED1: MCP compare_fact and REST for now; the SDK method ships with the paired knowshowgo-client release",
+        "POST /logic-ir/ask": "ASK1: MCP ask_question and REST for now; the SDK method `ask` ships with the paired knowshowgo-client release"
       }
     },
     {
@@ -1283,17 +1285,19 @@
     },
     {
       "id": "seed",
-      "title": "Seeds (schema.org, SX1 exemplars, primitives, action concepts)",
+      "title": "Seeds (schema.org, SX1 exemplars, primitives, action concepts, places)",
       "audience": "admin",
-      "since": "0.2.46 (schema.org); 0.2.50 (SX1); 0.2.66 (ACT1 action concepts; seeds take the admin token, a write token for social-layer and procedure-run-primitives)",
-      "summary": "Idempotent seeds: schema.org prototypes, Wikidata exemplars and centroids, agent and logic primitives, and the action vocabulary (one concept per verb meaning, with roles).",
-      "whenToUse": "Operators and boot only: every seed route takes the admin token (`KSG_API_TOKEN_ADMIN`; 401 without credentials, 403 with any other token, `dry_run` included), except two that a write token may call: `seed_procedure_run_primitives`, to read the `ProcedureRun` / `StepRun` prototype uuids, and `seed_social_layer`, which the Builder calls before it saves a profile or a topic subscription (seven fixed public categories; a second run writes nothing; it needs a token: 401 without one, 403 with a read token). Agents read the result through taxonomy and prototypes. `seed_action_concepts({ dry_run: true })` reports what a run would write and refuses when more than one active `Action` prototype exists.",
+      "since": "0.2.46 (schema.org); 0.2.50 (SX1); 0.2.66 (ACT1 action concepts; seeds take the admin token, a write token for social-layer and procedure-run-primitives); unreleased (ONTO-SEED1 places)",
+      "summary": "Idempotent seeds: schema.org prototypes, Wikidata exemplars and centroids, agent and logic primitives, and the action vocabulary (one concept per verb meaning, with roles), and public places (ISO 3166-1 countries, U.S. states and D.C., U.S. places of 100,000+) with `part_of` containment plus the predicate declarations the entailment reader climbs (`lives_in` up containment, `works_for` ⊂ `worked_at` and inverse of `employs`, `has_relative` symmetric).",
+      "whenToUse": "Operators and boot only: every seed route takes the admin token (`KSG_API_TOKEN_ADMIN`; 401 without credentials, 403 with any other token, `dry_run` included), except two that a write token may call: `seed_procedure_run_primitives`, to read the `ProcedureRun` / `StepRun` prototype uuids, and `seed_social_layer`, which the Builder calls before it saves a profile or a topic subscription (seven fixed public categories; a second run writes nothing; it needs a token: 401 without one, 403 with a read token). Agents read the result through taxonomy and prototypes. `seed_action_concepts({ dry_run: true })` reports what a run would write and refuses when more than one active `Action` prototype exists. `POST /seed/places` with `{ dryRun: true }` reports what an install would write and which labels another public concept already holds; an install runs in the background (read it back with `GET /seed/places`) unless `wait: true`; a second install writes nothing.",
       "routes": [
         "POST /seed/action-concepts",
         "POST /seed/logic-ir-primitives",
         "POST /seed/openclaw-agent",
         "POST /seed/osl-agent",
         "POST /seed/osl-oc-agent",
+        "GET /seed/places",
+        "POST /seed/places",
         "POST /seed/procedure-run-primitives",
         "POST /seed/schemaorg",
         "GET /seed/schemaorg/exemplars",
@@ -1331,6 +1335,10 @@
         "seed_social_layer": [
           "POST /seed/social-layer"
         ]
+      },
+      "noClient": {
+        "GET /seed/places": "ONTO-SEED1: an operator reads the install job by curl with the admin token; no agent calls it",
+        "POST /seed/places": "ONTO-SEED1: an operator installs the place list once per host by curl with the admin token; no agent calls it"
       }
     },
     {
