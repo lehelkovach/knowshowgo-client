@@ -94,6 +94,36 @@ function toSnakeCase(name) {
 /** The procedure states a recall may hand over as trusted. */
 export const TRUSTED_PROCEDURE_STATES = Object.freeze(['validated', 'promoted']);
 
+/**
+ * LOGIC-IR-CLIENT1: a 400 from `evaluate` (POST /logic-ir/evaluate), typed.
+ * `code` says which refusal: KSG_EVALUATE_BAD_ENTAILMENT (not `true` or
+ * `{ asOf: integer year, scales: { name: [levels] } }`),
+ * KSG_EVALUATE_RECORD_REFUSED (`record` with `entailment`),
+ * KSG_EVALUATE_IR_REQUIRED (no formula; also thrown before any call, with
+ * `status` null), KSG_EVALUATE_BAD_REQUEST (any other 400: a malformed
+ * formula). `status` and `body` are the response's, as on every client error.
+ */
+export class KsgEvaluateError extends Error {
+  constructor(message, { status = null, code = 'KSG_EVALUATE_BAD_REQUEST', body = null } = {}) {
+    super(message);
+    this.name = 'KsgEvaluateError';
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+/** The route's 400 message → a KsgEvaluateError code (messages from knowshowgo rest-api.js). */
+function evaluateErrorCode(message) {
+  const m = String(message || '');
+  if (/^entailment is true or/.test(m)) return 'KSG_EVALUATE_BAD_ENTAILMENT';
+  if (/^record is not available with entailment/.test(m)) return 'KSG_EVALUATE_RECORD_REFUSED';
+  if (/^ir or propositionRevisionUuid is required/.test(m)) return 'KSG_EVALUATE_IR_REQUIRED';
+  return 'KSG_EVALUATE_BAD_REQUEST';
+}
+
+const ANSWER_OF_TRUTH = Object.freeze({ true: 'yes', false: 'no' });
+
 const includeTokens = (include) => (Array.isArray(include) ? include : String(include ?? '').split(','))
   .map((v) => String(v).trim().toLowerCase()).filter(Boolean);
 
@@ -1580,7 +1610,8 @@ export class KnowShowGoClient {
     bindings = null,
     propositionRevisionUuid = null,
     membershipPredicate = null,
-    record = false
+    record = false,
+    entailment = null
   } = {}) {
     const json = {};
     if (ir !== null && ir !== undefined) json.ir = ir;
@@ -1588,6 +1619,8 @@ export class KnowShowGoClient {
     if (propositionRevisionUuid) json.propositionRevisionUuid = propositionRevisionUuid;
     if (membershipPredicate) json.membershipPredicate = membershipPredicate;
     if (record === true) json.record = true;
+    // GROUND-Q1: `true` or `{ asOf, scales }`; sent as given (the route checks it).
+    if (entailment !== null && entailment !== undefined && entailment !== false) json.entailment = entailment;
     return this._request('POST', `${this.prototypeApiPrefix}/logic-ir/evaluate`, { json });
   }
 
@@ -1596,15 +1629,69 @@ export class KnowShowGoClient {
     bindings = null,
     proposition_revision_uuid = null,
     membership_predicate = null,
-    record = false
+    record = false,
+    entailment = null
   } = {}) {
     return this.evaluateLogicIr({
       ir,
       bindings,
       propositionRevisionUuid: proposition_revision_uuid,
       membershipPredicate: membership_predicate,
-      record
+      record,
+      entailment
     });
+  }
+
+  /**
+   * LOGIC-IR-CLIENT1: does what is stored answer this question? `formula` is a
+   * Logic IR formula (a bare one is sent as 0.1.0). With `entailment` (on by
+   * default; `true` or `{ asOf, scales }`, `asOf` a year, also given on its
+   * own) the server reads atoms by entailment over the claims the caller may
+   * read: containment, is_a, broader predicates, inverses, statement
+   * qualifiers on `_e`. `entailment: false` is the plain KG1 reading.
+   *
+   * Returns `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings,
+   * variables, derivation: { claims, atoms, entailment }, diagnostics, result }`:
+   * `bindings` are the witnesses of a free variable ("which x?"), `derivation`
+   * the claims and steps (`atoms[].because`) the answer rests on, `result` the
+   * route's body. A construct the server does not read is an answer
+   * (`unknown`, `refused: true`, with `diagnostics`), not an exception. Nothing
+   * is recorded. A 400 throws KsgEvaluateError; other failures are unchanged.
+   */
+  async evaluate(formula, { entailment = true, asOf = null, scales = null, bindings = null, domainLimit = null } = {}) {
+    if (!formula || typeof formula !== 'object' || Array.isArray(formula)) {
+      throw new KsgEvaluateError('a formula (Logic IR object) is required', { code: 'KSG_EVALUATE_IR_REQUIRED' });
+    }
+    const json = { ir: formula.logicIrVersion ? formula : { logicIrVersion: '0.1.0', ...formula } };
+    if (entailment !== false && entailment !== null) {
+      const opts = { ...(entailment && typeof entailment === 'object' ? entailment : {}) };
+      if (scales !== null && scales !== undefined) opts.scales = scales;
+      if (asOf !== null && asOf !== undefined) opts.asOf = asOf;
+      json.entailment = Object.keys(opts).length ? opts : true;
+    }
+    if (bindings !== null && bindings !== undefined) json.bindings = bindings;
+    if (domainLimit !== null && domainLimit !== undefined) json.domainLimit = domainLimit;
+    let result;
+    try {
+      result = await this._request('POST', `${this.prototypeApiPrefix}/logic-ir/evaluate`, { json });
+    } catch (err) {
+      if (err?.status !== 400) throw err;
+      throw new KsgEvaluateError(err.message, { status: 400, code: evaluateErrorCode(err.body?.error ?? err.message), body: err.body ?? null });
+    }
+    return {
+      answer: ANSWER_OF_TRUTH[result?.truth] || 'unknown',
+      truth: result?.truth ?? 'unknown',
+      refused: result?.decision !== 'evaluated',
+      bindings: Array.isArray(result?.answers) ? result.answers : [],
+      variables: Array.isArray(result?.variables) ? result.variables : [],
+      derivation: {
+        claims: Array.isArray(result?.claimsConsulted) ? result.claimsConsulted : [],
+        atoms: Array.isArray(result?.atoms) ? result.atoms : [],
+        entailment: result?.entailment ?? null
+      },
+      diagnostics: Array.isArray(result?.diagnostics) ? result.diagnostics : [],
+      result
+    };
   }
 
   /**

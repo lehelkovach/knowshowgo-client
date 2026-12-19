@@ -266,12 +266,13 @@
       "audience": "agent",
       "since": "0.2.45 (KG-P1); 0.2.49 (CE3d)",
       "summary": "Claims as subject–predicate–object over three concept uuids, each with a provenance tier; model-made claims are proposals until a public source confirms them.",
-      "whenToUse": "Write a relational claim with `assert_proposition`. A model inference is sent with `source: \"llm:…\"` (tier inferred): it is a proposal, never a fact. `reconcile_inferred_propositions` checks proposals about a name against higher-tier claims; cite the tier in answers.",
+      "whenToUse": "Write a relational claim with `assert_proposition`. A model inference is sent with `source: \"llm:…\"` (tier inferred): it is a proposal, never a fact. `reconcile_inferred_propositions` checks proposals about a name against higher-tier claims; cite the tier in answers. To answer a question from a subject's claims by meaning rather than wording (synonyms, inverses, the is_a order, implication rules, one way; denials and qualifiers respected), use MCP `match_proposition` (`POST /propositions/match`, PROP-MATCH1); the client SDK has no method for it yet.",
       "routes": [
         "POST /predicates",
         "POST /propositions",
         "GET /propositions/inferred/stats",
-        "POST /propositions/reconcile"
+        "POST /propositions/reconcile",
+        "POST /propositions/match"
       ],
       "client": [
         "ensure_predicate",
@@ -292,6 +293,9 @@
         "reconcile_inferred_propositions": [
           "POST /propositions/reconcile"
         ]
+      },
+      "noClient": {
+        "POST /propositions/match": "PROP-MATCH1 ships the route and MCP `match_proposition` first; the SDK method follows in the client release train"
       }
     },
     {
@@ -700,9 +704,9 @@
       "id": "logic",
       "title": "Logic over the graph",
       "audience": "agent",
-      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare)",
+      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare; LOGIC-IR-CLIENT1 evaluate with entailment)",
       "summary": "Pattern binding, transitive closure, relational joins, rules with derivations you can read back.",
-      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value.",
+      "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value; `evaluate(formula, { entailment, asOf })` (POST /logic-ir/evaluate with `entailment`) for \"does what is stored about this owner answer this question\": yes, no or unknown with the claims and steps it rests on and the witnesses of a free variable.",
       "routes": [
         "POST /logic-ir/bind",
         "POST /logic-ir/closure",
@@ -730,6 +734,7 @@
         "get_derivation",
         "get_derivation_tree",
         "evaluateLogicIr",
+        "evaluate",
         "saturate_rules",
         "evaluateLogicInference",
         "evaluate_joins",
@@ -759,6 +764,9 @@
           "GET /logic-ir/derivations/:uuid/tree"
         ],
         "evaluateLogicIr": [
+          "POST /logic-ir/evaluate"
+        ],
+        "evaluate": [
           "POST /logic-ir/evaluate"
         ],
         "saturate_rules": [

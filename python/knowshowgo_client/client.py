@@ -547,6 +547,35 @@ class KnowShowGoRateLimited(requests.HTTPError):
         self.body = body
 
 
+class KsgEvaluateError(requests.HTTPError):
+    """LOGIC-IR-CLIENT1: a 400 from ``evaluate`` (POST /logic-ir/evaluate), typed.
+
+    ``code`` says which refusal: ``KSG_EVALUATE_BAD_ENTAILMENT`` (not ``True`` or
+    ``{"asOf": int year, "scales": {name: [levels]}}``), ``KSG_EVALUATE_RECORD_REFUSED``
+    (``record`` with ``entailment``), ``KSG_EVALUATE_IR_REQUIRED`` (no formula; also
+    raised before any call, with ``status_code`` None), ``KSG_EVALUATE_BAD_REQUEST``
+    (any other 400). A subclass of ``requests.HTTPError`` so existing handlers still
+    catch it.
+    """
+
+    def __init__(self, message, response=None, status_code=None, code="KSG_EVALUATE_BAD_REQUEST", body=None):
+        super().__init__(message, response=response)
+        self.status_code = status_code
+        self.code = code
+        self.body = body
+
+
+def _evaluate_error_code(message) -> str:
+    m = str(message or "")
+    if m.startswith("entailment is true or"):
+        return "KSG_EVALUATE_BAD_ENTAILMENT"
+    if m.startswith("record is not available with entailment"):
+        return "KSG_EVALUATE_RECORD_REFUSED"
+    if m.startswith("ir or propositionRevisionUuid is required"):
+        return "KSG_EVALUATE_IR_REQUIRED"
+    return "KSG_EVALUATE_BAD_REQUEST"
+
+
 def _retry_after_seconds(value, now=None) -> Optional[float]:
     """Retry-After as seconds (delta seconds or an HTTP date); None when absent or unreadable."""
     if value is None or str(value).strip() == "":
@@ -1469,6 +1498,7 @@ class KnowShowGoClient:
         proposition_revision_uuid: Optional[str] = None,
         membership_predicate: Optional[str] = None,
         record: bool = False,
+        entailment: Optional[Union[bool, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Truth of a quantifier-free formula against stored claims (KG1).
 
@@ -1489,11 +1519,82 @@ class KnowShowGoClient:
             body["membershipPredicate"] = membership_predicate
         if record is True:
             body["record"] = True
+        # GROUND-Q1: ``True`` or ``{"asOf", "scales"}``; sent as given (the route checks it).
+        if entailment is not None and entailment is not False:
+            body["entailment"] = entailment
         return self._request(
             "POST",
             f"{self.prototype_api_prefix}/logic-ir/evaluate",
             json=body,
         )
+
+    def evaluate(
+        self,
+        formula: Optional[Dict[str, Any]],
+        entailment: Optional[Union[bool, Dict[str, Any]]] = True,
+        as_of: Optional[int] = None,
+        scales: Optional[Dict[str, List[str]]] = None,
+        bindings: Optional[List[Dict[str, Any]]] = None,
+        domain_limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """LOGIC-IR-CLIENT1: does what is stored answer this question?
+
+        ``formula`` is a Logic IR formula (a bare one is sent as 0.1.0). With
+        ``entailment`` (on by default; ``True`` or ``{"asOf", "scales"}``; ``as_of``
+        a year) the server reads atoms by entailment over the claims the caller
+        may read: containment, is_a, broader predicates, inverses, statement
+        qualifiers on ``_e``. ``entailment=False`` is the plain KG1 reading.
+
+        Returns ``{"answer": "yes"|"no"|"unknown", "truth", "refused", "bindings",
+        "variables", "derivation": {"claims", "atoms", "entailment"}, "diagnostics",
+        "result"}``: ``bindings`` are a free variable's witnesses, ``derivation``
+        the claims and steps (``atoms[].because``) the answer rests on, ``result``
+        the route's body. A construct the server does not read is an answer
+        (unknown, ``refused`` True), not an exception. Nothing is recorded. A 400
+        raises ``KsgEvaluateError``; other failures are unchanged.
+        """
+        if not isinstance(formula, dict) or not formula:
+            raise KsgEvaluateError("a formula (Logic IR object) is required", code="KSG_EVALUATE_IR_REQUIRED")
+        body: Dict[str, Any] = {"ir": formula if formula.get("logicIrVersion") else {"logicIrVersion": "0.1.0", **formula}}
+        if entailment is not False and entailment is not None:
+            opts: Dict[str, Any] = dict(entailment) if isinstance(entailment, dict) else {}
+            if scales is not None:
+                opts["scales"] = scales
+            if as_of is not None:
+                opts["asOf"] = as_of
+            body["entailment"] = opts if opts else True
+        if bindings is not None:
+            body["bindings"] = bindings
+        if domain_limit is not None:
+            body["domainLimit"] = domain_limit
+        try:
+            result = self._request("POST", f"{self.prototype_api_prefix}/logic-ir/evaluate", json=body)
+        except requests.HTTPError as err:
+            response = getattr(err, "response", None)
+            if getattr(response, "status_code", None) != 400:
+                raise
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            message = payload.get("error") if isinstance(payload, dict) and payload.get("error") else str(err)
+            raise KsgEvaluateError(message, response=response, status_code=400, code=_evaluate_error_code(message), body=payload) from err
+        result = result if isinstance(result, dict) else {}
+        truth = result.get("truth") or "unknown"
+        return {
+            "answer": {"true": "yes", "false": "no"}.get(truth, "unknown"),
+            "truth": truth,
+            "refused": result.get("decision") != "evaluated",
+            "bindings": result.get("answers") if isinstance(result.get("answers"), list) else [],
+            "variables": result.get("variables") if isinstance(result.get("variables"), list) else [],
+            "derivation": {
+                "claims": result.get("claimsConsulted") if isinstance(result.get("claimsConsulted"), list) else [],
+                "atoms": result.get("atoms") if isinstance(result.get("atoms"), list) else [],
+                "entailment": result.get("entailment"),
+            },
+            "diagnostics": result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else [],
+            "result": result,
+        }
 
     def explain_derivation(self, derivation_uuid: str) -> Dict[str, Any]:
         """Walk a derivation back through the graph (KG2).
