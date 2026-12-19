@@ -1649,6 +1649,9 @@ export class KnowShowGoClient {
    * own) the server reads atoms by entailment over the claims the caller may
    * read: containment, is_a, broader predicates, inverses, statement
    * qualifiers on `_e`. `entailment: false` is the plain KG1 reading.
+   * `rules` (DL1, knowshowgo 0.2.77+): Logic IR implication rules
+   * `[{ name, ir }]` run bottom-up over the stored claims for this call only
+   * (also accepted inside an `entailment` object; `rules` wins).
    *
    * Returns `{ answer: 'yes'|'no'|'unknown', truth, refused, bindings,
    * variables, derivation: { claims, atoms, entailment }, diagnostics, result }`:
@@ -1658,7 +1661,7 @@ export class KnowShowGoClient {
    * (`unknown`, `refused: true`, with `diagnostics`), not an exception. Nothing
    * is recorded. A 400 throws KsgEvaluateError; other failures are unchanged.
    */
-  async evaluate(formula, { entailment = true, asOf = null, scales = null, bindings = null, domainLimit = null } = {}) {
+  async evaluate(formula, { entailment = true, asOf = null, scales = null, rules = null, bindings = null, domainLimit = null } = {}) {
     if (!formula || typeof formula !== 'object' || Array.isArray(formula)) {
       throw new KsgEvaluateError('a formula (Logic IR object) is required', { code: 'KSG_EVALUATE_IR_REQUIRED' });
     }
@@ -1666,6 +1669,8 @@ export class KnowShowGoClient {
     if (entailment !== false && entailment !== null) {
       const opts = { ...(entailment && typeof entailment === 'object' ? entailment : {}) };
       if (scales !== null && scales !== undefined) opts.scales = scales;
+      // DL1: Logic IR implication rules (`[{ name, ir }]`, at most 64) run over the stored claims for this evaluation.
+      if (rules !== null && rules !== undefined) opts.rules = rules;
       if (asOf !== null && asOf !== undefined) opts.asOf = asOf;
       json.entailment = Object.keys(opts).length ? opts : true;
     }
@@ -1692,6 +1697,38 @@ export class KnowShowGoClient {
       diagnostics: Array.isArray(result?.diagnostics) ? result.diagnostics : [],
       result
     };
+  }
+
+  /**
+   * ASK1 (knowshowgo with `POST /logic-ir/ask`, the release after 0.2.80):
+   * ask a plain-English yes/no question about a person's stored facts,
+   * e.g. `ask('Do you reside in CA?')`. The server reads the question by
+   * patterns (no model), resolves its names to concepts the caller may read
+   * (the caller's private ones first; several of a name is `ambiguous`, never
+   * a pick) and evaluates it by entailment, so a more specific stored fact
+   * answers a more general question.
+   *
+   * `subject` (a concept uuid) defaults to the caller's own person record;
+   * `asOf` is the year "now" means; `allowLegalWeight` lets a legal-weight
+   * question (citizenship, work authorization, sponsorship) be answered, and
+   * then only from the person's own explicit claim.
+   *
+   * Returns the route's body: `{ answer: 'yes'|'no'|'unknown', reason?, basis:
+   * [plain-English steps citing claim ids], ir, frame, resolved, claims }`.
+   * `unknown` is an answer (with `reason`: not_understood, unresolved,
+   * ambiguous, no_entailing_claim, legal_weight, refused_sensitive, …), not an
+   * exception. A subject the caller may not read is a 404.
+   */
+  ask(question, { subject = null, asOf = null, allowLegalWeight = false } = {}) {
+    const json = { question };
+    if (subject) json.subject = subject;
+    if (asOf !== null && asOf !== undefined) json.asOf = asOf;
+    if (allowLegalWeight === true) json.options = { allowLegalWeight: true };
+    return this._request('POST', `${this.prototypeApiPrefix}/logic-ir/ask`, { json });
+  }
+
+  ask_question(question, { subject = null, as_of = null, allow_legal_weight = false } = {}) {
+    return this.ask(question, { subject, asOf: as_of, allowLegalWeight: allow_legal_weight });
   }
 
   /**

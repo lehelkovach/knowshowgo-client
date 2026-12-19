@@ -1536,6 +1536,7 @@ class KnowShowGoClient:
         scales: Optional[Dict[str, List[str]]] = None,
         bindings: Optional[List[Dict[str, Any]]] = None,
         domain_limit: Optional[int] = None,
+        rules: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """LOGIC-IR-CLIENT1: does what is stored answer this question?
 
@@ -1544,6 +1545,9 @@ class KnowShowGoClient:
         a year) the server reads atoms by entailment over the claims the caller
         may read: containment, is_a, broader predicates, inverses, statement
         qualifiers on ``_e``. ``entailment=False`` is the plain KG1 reading.
+        ``rules`` (DL1): Logic IR implication rules ``[{"name", "ir"}]`` run over
+        the stored claims for this call only (also accepted inside an
+        ``entailment`` dict; ``rules`` wins).
 
         Returns ``{"answer": "yes"|"no"|"unknown", "truth", "refused", "bindings",
         "variables", "derivation": {"claims", "atoms", "entailment"}, "diagnostics",
@@ -1560,6 +1564,8 @@ class KnowShowGoClient:
             opts: Dict[str, Any] = dict(entailment) if isinstance(entailment, dict) else {}
             if scales is not None:
                 opts["scales"] = scales
+            if rules is not None:
+                opts["rules"] = rules
             if as_of is not None:
                 opts["asOf"] = as_of
             body["entailment"] = opts if opts else True
@@ -1595,6 +1601,40 @@ class KnowShowGoClient:
             "diagnostics": result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else [],
             "result": result,
         }
+
+    def ask(
+        self,
+        question: str,
+        subject: Optional[str] = None,
+        as_of: Optional[int] = None,
+        allow_legal_weight: bool = False,
+    ) -> Dict[str, Any]:
+        """ASK1: a plain-English yes/no question about a person's stored facts.
+
+        ``ask("Do you reside in CA?")`` → POST /api2.0/logic-ir/ask. The server
+        reads the question by patterns (no model), resolves its names to
+        concepts the caller may read (the caller's private ones first; several
+        of a name is ``ambiguous``, never a pick) and evaluates it by
+        entailment. ``subject`` (a concept uuid) defaults to the caller's own
+        person record; ``allow_legal_weight`` lets a legal-weight question be
+        answered, and then only from the person's own explicit claim.
+
+        Returns the route's body: ``{"answer": "yes"|"no"|"unknown", "reason",
+        "basis": [plain-English steps citing claim ids], "ir", "frame",
+        "resolved", "claims"}``. An unknown is an answer, not an exception.
+        """
+        body: Dict[str, Any] = {"question": question}
+        if subject:
+            body["subject"] = subject
+        if as_of is not None:
+            body["asOf"] = as_of
+        if allow_legal_weight is True:
+            body["options"] = {"allowLegalWeight": True}
+        return self._request("POST", f"{self.prototype_api_prefix}/logic-ir/ask", json=body)
+
+    def ask_question(self, question: str, subject: Optional[str] = None, as_of: Optional[int] = None, allow_legal_weight: bool = False) -> Dict[str, Any]:
+        """The MCP tool's name for :meth:`ask`."""
+        return self.ask(question, subject=subject, as_of=as_of, allow_legal_weight=allow_legal_weight)
 
     def explain_derivation(self, derivation_uuid: str) -> Dict[str, Any]:
         """Walk a derivation back through the graph (KG2).
