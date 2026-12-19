@@ -6,6 +6,11 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+## [0.2.81] - 2026-12-19 (paired with KSG 0.2.81)
+
+- **In plain words:** an agent can ask KnowShowGo a yes/no question in plain English about a person ("Do you reside in CA?", "Do you hold a bachelor's or higher?") and get yes, no or unknown with a plain-English basis citing the stored claims: `ask(question, { subject, asOf, allowLegalWeight })` (JS) / `ask(question, subject=None, as_of=None, allow_legal_weight=False)` (Python), with `ask_question` as the MCP tool's name, ASK1 (#156, below). `evaluate` also forwards DL1's `rules`. The server side is KSG 0.2.81 (ASK1 + PRED-DECL2); against an older server the route answers 404.
+- **Release commit:** version 0.2.81 in `package.json`, `package-lock.json`, `python/pyproject.toml`, `python/knowshowgo_client/__init__.py` (`scripts/bump-version.mjs`) and `mcp/server.json`; `js/capabilities.json` synced from the KSG 0.2.81 release commit (`npm run sync:capabilities`): the server manifest now names client method `ask` for `POST /logic-ir/ask` (its `noClient` mark is gone) and the logic capability's `since` reads 0.2.77 / 0.2.81. Main and the release bundle only; not published to npm, PyPI or the MCP Registry.
+
 - **ASK1: `ask` — a plain-English question about a person** (paired with KSG's unreleased `POST /api2.0/logic-ir/ask`, knowshowgo `claude/ask1`; needs a KSG release after 0.2.80 that carries ASK1 and PRED-DECL2).
   - **JS (npm) and Python (PyPI):** `ask(question, { subject, asOf, allowLegalWeight })` / `ask(question, subject=None, as_of=None, allow_legal_weight=False)`, and `ask_question` (the MCP tool's name). Returns the route's body: `{ answer: 'yes'|'no'|'unknown', reason?, basis: [plain-English steps citing claim ids], ir, frame, resolved, claims }`; `unknown` is an answer, not an exception; a subject the caller may not read is a 404 error. `subject`, `asOf` and `options.allowLegalWeight` are sent only when given.
   - **`evaluate` forwards DL1's rules:** a `rules` option (`[{ name, ir }]`) beside `scales` and `asOf`; `entailment.rules` given inside an `entailment` object was already passed through and still is; the option wins.

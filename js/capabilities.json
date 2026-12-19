@@ -704,7 +704,7 @@
       "id": "logic",
       "title": "Logic over the graph",
       "audience": "agent",
-      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); unreleased (KSG-TYPED1 compare; LOGIC-IR-CLIENT1 evaluate with entailment; ASK1 ask)",
+      "since": "0.2.27; 0.2.43 (joins); 0.2.45 (closure); 0.2.61 (KA4b: rule names, excludeClaims, contested, describe); 0.2.77 (KSG-TYPED1 compare; LOGIC-IR-CLIENT1 evaluate with entailment); 0.2.81 (ASK1 ask)",
       "summary": "Pattern binding, transitive closure, relational joins, rules with derivations you can read back.",
       "whenToUse": "Prefer `bind_pattern` over free text for relational questions (\"who works at Contoso\"); `close_relation` for chains (part_of, subclass_of); `evaluate_joins` across two relations; `get_derivation_tree` to show why; `compare_fact` (POST /logic-ir/compare) for a typed comparison over one stated fact (\"is the date of birth 18 years before today\"): yes, no or unknown with the claims used, never the value; `evaluate(formula, { entailment, asOf })` (POST /logic-ir/evaluate with `entailment`) for \"does what is stored about this owner answer this question\": yes, no or unknown with the claims and steps it rests on and the witnesses of a free variable; `ask_question` (POST /logic-ir/ask) when you have the question in plain English (\"do you reside in CA?\", \"do you hold a bachelor's or higher?\"): yes, no or unknown with a plain-English basis citing claim ids, the IR and the frame; legal-weight questions stay unknown unless `options.allowLegalWeight`, secrets and ID or financial numbers are refused.",
       "routes": [
@@ -736,6 +736,7 @@
         "get_derivation_tree",
         "evaluateLogicIr",
         "evaluate",
+        "ask",
         "saturate_rules",
         "evaluateLogicInference",
         "evaluate_joins",
@@ -769,6 +770,9 @@
         ],
         "evaluate": [
           "POST /logic-ir/evaluate"
+        ],
+        "ask": [
+          "POST /logic-ir/ask"
         ],
         "saturate_rules": [
           "POST /logic-ir/fixpoint"
@@ -805,8 +809,7 @@
         ]
       },
       "noClient": {
-        "POST /logic-ir/compare": "KSG-TYPED1: MCP compare_fact and REST for now; the SDK method ships with the paired knowshowgo-client release",
-        "POST /logic-ir/ask": "ASK1: MCP ask_question and REST for now; the SDK method `ask` ships with the paired knowshowgo-client release"
+        "POST /logic-ir/compare": "KSG-TYPED1: MCP compare_fact and REST for now; the SDK method ships with the paired knowshowgo-client release"
       }
     },
     {
