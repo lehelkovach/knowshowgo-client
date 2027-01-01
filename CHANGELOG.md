@@ -6,6 +6,14 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+## [0.2.84] - 2027-01-01 — `semantic_remember` can say who spoke (paired with KSG 0.2.84)
+
+- **THIRD-PARTY-SPEAKER1: `speaker_role` on `semantic_remember` / `semantic_correct`** (paired with KSG's unreleased third speaker role on `POST /api2.0/semantic/remember`, knowshowgo branch `third-party-speaker1`; needs a KSG release after 0.2.83 that carries it). **In plain words:** an agent can hand KnowShowGo what somebody else said (a caller, an email's sender, a person quoted) and have it kept as that person's unconfirmed claim instead of as something the user believes.
+  - **JS (npm) and Python (PyPI):** `semantic_remember({ text, speaker, speaker_role, plan, provenance })` / `semantic_remember(text, speaker=..., speaker_role=None, ...)`, and the same option on `semantic_correct`. `speaker_role` is `'owner'` (the server's default), `'agent'` or `'third_party'`; it is sent as `speakerRole` only when given, so an existing call's request is unchanged. With `'third_party'`, `speaker` must be that person's own label (the server refuses `user`, `owner`, `agent` or none with 400). The report's claims then read `{ beliefApplied: false, attributedTo, source, status: 'candidate', sourceTier: 'third_party' }`. The role is passed through, not checked in the SDK; the server refuses an unknown one with 400, and a server before this rung refuses `third_party` the same way (`api.semantic.speakerRoles` in the release manifest says which it takes).
+  - `js/capabilities.json` synced from the KSG `third-party-speaker1` branch: the `semantic-memory` capability's "when to use" names the role. No method or route added.
+  - Docs: `docs/API.md` (`semantic_remember`, `semantic_correct`), README capability row.
+  - Tests: `js/third_party_speaker.test.mjs` (4), `python/tests/test_third_party_speaker.py` (4). Mocked transport only; not run against a live server. Nothing published.
+
 ## [0.2.81] - 2026-12-19 (paired with KSG 0.2.81)
 
 - **In plain words:** an agent can ask KnowShowGo a yes/no question in plain English about a person ("Do you reside in CA?", "Do you hold a bachelor's or higher?") and get yes, no or unknown with a plain-English basis citing the stored claims: `ask(question, { subject, asOf, allowLegalWeight })` (JS) / `ask(question, subject=None, as_of=None, allow_legal_weight=False)` (Python), with `ask_question` as the MCP tool's name, ASK1 (#156, below). `evaluate` also forwards DL1's `rules`. The server side is KSG 0.2.81 (ASK1 + PRED-DECL2); against an older server the route answers 404.
