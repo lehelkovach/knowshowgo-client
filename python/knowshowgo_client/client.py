@@ -3948,8 +3948,20 @@ class KnowShowGoClient:
         plan: Optional[Dict[str, Any]] = None,
         provenance: Optional[Dict[str, Any]] = None,
         semantic_api_prefix: Optional[str] = None,
+        speaker_role: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Ingest a chat utterance into MemoryEvent + claims + associations."""
+        """Ingest a chat utterance into MemoryEvent + claims + associations.
+
+        ``speaker_role`` (THIRD-PARTY-SPEAKER1) says whose words the text is:
+        ``"owner"`` (the server's default when omitted), ``"agent"``, or
+        ``"third_party"`` for what somebody else said (a caller, an email's
+        sender, a person quoted). With ``"third_party"``, ``speaker`` must be
+        that person's own label (e.g. ``"caller +1 555 555 0142"``); the server
+        keeps every claim as THEIR claim (``status: candidate``, ``sourceTier:
+        third_party``, ``beliefApplied: false``), never as the owner's belief,
+        and refuses an unknown role or a missing speaker with 400. Sent only
+        when given.
+        """
         prefix = semantic_api_prefix or getattr(self, "prototype_api_prefix", None) or "/api2.0"
         data = {
             "text": text,
@@ -3962,6 +3974,8 @@ class KnowShowGoClient:
             "plan": plan,
             "provenance": provenance,
         }
+        if speaker_role is not None:
+            data["speakerRole"] = speaker_role
         return self._request(
             "POST",
             f"{prefix}/semantic/remember",
@@ -4148,22 +4162,32 @@ class KnowShowGoClient:
         plan: Optional[Dict[str, Any]] = None,
         provenance: Optional[Dict[str, Any]] = None,
         semantic_api_prefix: Optional[str] = None,
+        speaker_role: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Like ``semantic_remember``, with the claims marked corrective.
+
+        ``speaker_role`` as there: under ``"third_party"`` a correction
+        supersedes nothing of the owner's; it is kept as the speaker's
+        candidate claim.
+        """
         prefix = semantic_api_prefix or getattr(self, "prototype_api_prefix", None) or "/api2.0"
+        data = {
+            "text": text,
+            "speaker": speaker,
+            "source": source,
+            "ownerUserId": owner_user_id,
+            "agentSessionId": agent_session_id,
+            "sessionId": session_id,
+            "private": is_private,
+            "plan": plan,
+            "provenance": provenance,
+        }
+        if speaker_role is not None:
+            data["speakerRole"] = speaker_role
         return self._request(
             "POST",
             f"{prefix}/semantic/correct",
-            json={
-                "text": text,
-                "speaker": speaker,
-                "source": source,
-                "ownerUserId": owner_user_id,
-                "agentSessionId": agent_session_id,
-                "sessionId": session_id,
-                "private": is_private,
-                "plan": plan,
-                "provenance": provenance,
-            },
+            json=data,
             owner_user_id=owner_user_id,
             agent_session_id=agent_session_id,
         )

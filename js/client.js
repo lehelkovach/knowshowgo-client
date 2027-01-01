@@ -3539,10 +3539,20 @@ export class KnowShowGoClient {
    * Canonical `/api2.0/semantic/remember` with `/api` alias via prototypeApiPrefix.
    * Pass `plan` when the agent already extracted entities/claims; otherwise the
    * server runs its heuristic (or fixture) extractor.
+   *
+   * `speaker_role` (THIRD-PARTY-SPEAKER1) says whose words the text is:
+   * `'owner'` (the server's default when omitted), `'agent'`, or
+   * `'third_party'` for what somebody else said (a caller, an email's sender, a
+   * person quoted). With `'third_party'`, `speaker` must be that person's own
+   * label (e.g. `'caller +1 555 555 0142'`); the server keeps every claim as
+   * THEIR claim (`status: 'candidate'`, `sourceTier: 'third_party'`,
+   * `beliefApplied: false`), never as the owner's belief, and refuses an
+   * unknown role or a missing speaker with 400. Sent only when given.
    */
   semantic_remember({
     text,
     speaker = 'user',
+    speaker_role = null,
     source = 'conversation',
     owner_user_id = null,
     agent_session_id = null,
@@ -3564,6 +3574,7 @@ export class KnowShowGoClient {
         private: is_private,
         plan,
         provenance,
+        ...(speaker_role !== null && speaker_role !== undefined ? { speakerRole: speaker_role } : {}),
       },
       owner_user_id,
       agent_session_id,
@@ -3721,9 +3732,15 @@ export class KnowShowGoClient {
     });
   }
 
+  /**
+   * Like `semantic_remember`, with the claims marked corrective. `speaker_role`
+   * as there: under `'third_party'` a correction supersedes nothing of the
+   * owner's; it is kept as the speaker's candidate claim.
+   */
   semantic_correct({
     text,
     speaker = 'user',
+    speaker_role = null,
     source = 'correction',
     owner_user_id = null,
     agent_session_id = null,
@@ -3745,6 +3762,7 @@ export class KnowShowGoClient {
         private: is_private,
         plan,
         provenance,
+        ...(speaker_role !== null && speaker_role !== undefined ? { speakerRole: speaker_role } : {}),
       },
       owner_user_id,
       agent_session_id,
