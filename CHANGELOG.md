@@ -6,6 +6,8 @@ running record of both; the pairing law is its `docs/VERSION-MATRIX.md`).
 
 ## Unreleased (`dev`)
 
+## [0.2.84] - 2027-01-01 — `semantic_remember` can say who spoke (paired with KSG 0.2.84)
+
 - **THIRD-PARTY-SPEAKER1: `speaker_role` on `semantic_remember` / `semantic_correct`** (paired with KSG's unreleased third speaker role on `POST /api2.0/semantic/remember`, knowshowgo branch `third-party-speaker1`; needs a KSG release after 0.2.83 that carries it). **In plain words:** an agent can hand KnowShowGo what somebody else said (a caller, an email's sender, a person quoted) and have it kept as that person's unconfirmed claim instead of as something the user believes.
   - **JS (npm) and Python (PyPI):** `semantic_remember({ text, speaker, speaker_role, plan, provenance })` / `semantic_remember(text, speaker=..., speaker_role=None, ...)`, and the same option on `semantic_correct`. `speaker_role` is `'owner'` (the server's default), `'agent'` or `'third_party'`; it is sent as `speakerRole` only when given, so an existing call's request is unchanged. With `'third_party'`, `speaker` must be that person's own label (the server refuses `user`, `owner`, `agent` or none with 400). The report's claims then read `{ beliefApplied: false, attributedTo, source, status: 'candidate', sourceTier: 'third_party' }`. The role is passed through, not checked in the SDK; the server refuses an unknown one with 400, and a server before this rung refuses `third_party` the same way (`api.semantic.speakerRoles` in the release manifest says which it takes).
   - `js/capabilities.json` synced from the KSG `third-party-speaker1` branch: the `semantic-memory` capability's "when to use" names the role. No method or route added.
