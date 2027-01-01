@@ -84,7 +84,7 @@ fake data. `c` is a client; `avery` is `c.for_owner({ auth_token: averyToken })`
 |---|---|---|
 | Release (`release`) | Once at start: version and the server's capability ids | `(await c.get_release_manifest()).capabilities.ids` |
 | Owner tokens (`auth-tokens`, `kt1-tokens`) | One token per owner on every call; a 401 means a missing or revoked token, never retry anonymously | `const avery = c.for_owner({ auth_token: averyToken, owner_user_id: 'avery' })` |
-| Semantic memory (`semantic-memory`) | Remember what the user said; recall or ask before answering | `await avery.semantic_remember({ text: 'I moved to Contoso in March.' })` |
+| Semantic memory (`semantic-memory`) | Remember what the user said; recall or ask before answering. What somebody else said goes in as their claim, never the user's belief: `speaker_role: 'third_party'` with their label as `speaker` | `await avery.semantic_remember({ text: 'I moved to Contoso in March.' })` |
 | Episodes and events (`episodes-events`) | Record what happened as typed roles; recall similar situations before planning | `await avery.recall_episodes({ pattern: [{ subject: '?e', predicate: 'action', object: 'onboard' }] })` |
 | Facts (`facts`) | A user statement as a fact; a model guess stays a candidate until confirmed | `await avery.add_fact({ subject: 'Avery Example', predicate: 'employer', obj: 'Contoso' })` |
 | Assertions (`assertions`) | Reinforce, contradict or retract an existing claim with a reason | `await avery.reinforce_assertion({ subject: 'Contoso', predicate: 'hq', obj: 'Example City' })` |

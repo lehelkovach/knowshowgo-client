@@ -69,7 +69,7 @@
       "audience": "agent",
       "since": "0.2.23",
       "summary": "Turn chat into claims with provenance and read them back as answers with evidence.",
-      "whenToUse": "Remember what the user said (`semantic_remember`), recall before answering (`semantic_recall`), `semantic_ask` for an answer that says what it rests on; `semantic_correct` when the user corrects a stored value.",
+      "whenToUse": "Remember what the user said (`semantic_remember`), recall before answering (`semantic_recall`), `semantic_ask` for an answer that says what it rests on; `semantic_correct` when the user corrects a stored value. What somebody else said (a caller, an email's sender) goes in with `speaker_role: \"third_party\"` and their label as `speaker`: it is kept as their claim, a candidate, never the user's belief.",
       "routes": [
         "GET /personal/recall",
         "POST /personal/remember",
